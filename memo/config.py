@@ -88,13 +88,15 @@ MAX_ROLE_WORDS = 6
 # Attributes = plain values about one entity (birthday, job, hobby...). Stored as (:Attribute) nodes with history.
 # Keys are free snake_case words; these are suggested to the LLM so the same thing gets the same key.
 ATTRIBUTE_KEYS = ["birthday", "age", "job", "hobby", "likes", "dislikes", "allergy", "diet", "nickname",
-                  "language", "appearance"]  # no "health"/"mood": they invite short-term states ("really sick")
+                  "language", "appearance", "todo", "goal"]  # no "health"/"mood": they invite short-term states ("really sick")
 # Keys for passing states. They are dropped even if the LLM uses them: a mood is not a lasting fact, and
 # attributes never fade. Feelings belong in the event that caused them.
 TEMPORARY_ATTRIBUTE_KEYS = {"emotion", "emotions", "mood", "feeling", "feelings", "state", "current_state",
                             "status", "condition", "current_condition"}
 # Keys that can hold several values at once. Every other key has one current value: a new one closes the old.
-MULTI_VALUED_ATTRIBUTES = {"hobby", "likes", "dislikes", "allergy", "language", "nickname", "personality"}
+MULTI_VALUED_ATTRIBUTES = {"hobby", "likes", "dislikes", "allergy", "language", "nickname", "personality",
+                           "todo", "goal"}
+MAX_KNOWN_FACTS = 60  # current facts shown to the LLM so it can end or update the exact stored fact (Phase 8)
 
 # --- Summaries of faded events (Phase 5, memo/consolidate.py) ---
 SUMMARY_MAX_WORDS = 80  # one summary per entity; old summary + newly faded events are merged into it
@@ -148,3 +150,14 @@ DUPLICATE_OVERLAP = 0.6
 # Small words left out of that overlap, so "I ... the ... my" doesn't make different events look the same.
 STOPWORDS = {"i", "me", "my", "a", "an", "the", "and", "with", "to", "of", "at", "in", "on", "for", "we", "our",
              "was", "were", "had", "it", "is", "that", "then", "today", "yesterday", "last", "night"}
+
+# --- Benchmarks (Phase 8, memo/bench/, run_memora.py) ---
+RESULTS_DIR = PROJECT_ROOT / "results"            # reports are written here (gitignored)
+MEMORA_DIR = PROJECT_ROOT / "third_party" / "Memora"  # copy of the Memora repo (commit a6493188), gitignored
+MEMORA_PERIOD = "weekly"                          # "weekly" (~150 sessions), "monthly" (~600), "quarterly" (~2000)
+MEMORA_PERSONAS = ["academic_researcher"]         # any of the 10 persona folder names in data/<period>/
+MEMORA_MAX_SESSIONS = None   # None = every session; a number = only the first N (a cheap smoke test)
+MEMORA_QUESTION_LIMIT = None  # None = every question; a number = only the first N
+MEMORA_FORGETTING_MODES = [True, False]  # run with forgetting on and off, each in its own graph
+MEMORA_ASSISTANT_CONTEXT_CHARS = 300     # how much of the assistant's previous turn is shown with a user turn
+

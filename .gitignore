@@ -8,6 +8,7 @@ __pycache__/
 # LLM answer cache and downloaded benchmark data (Phase 4 / Phase 8)
 cache/
 third_party/
+results/
 
 # Secrets (API keys). Never commit.
 .env

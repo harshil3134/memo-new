@@ -52,7 +52,7 @@ def test_prompt_lists_known_names_and_events():
     prompt = build_user_prompt("hi", [ENTITIES[2]], [{"id": "ab12cd34", "text": "Kishan helped me",
                                                      "participants": ["Kishan", "me"]}])
     assert "Kishan (person)" in prompt and "[ab12cd34] Kishan helped me" in prompt
-    assert build_user_prompt("hi", [], []).count("none") == 3  # entities, events, relation types
+    assert build_user_prompt("hi", [], []).count("none") == 4  # entities, facts, events, relation types
 
 
 # --- checking the LLM output (no database) ---
@@ -169,6 +169,25 @@ def test_passing_states_are_not_attributes():
         {"entity": "Ruby", "key": "Current Condition", "value": "really sick"},
         {"entity": "Ruby", "key": "likes", "value": "walks"}]), {}, message=message)
     assert ex.attributes == [{"entity": "Ruby", "key": "likes", "value": "walks"}]
+
+
+def test_ended_facts_are_cleaned_and_grounded():
+    message = "I'm not keen on Australia anymore, and Kishan left Infosys."
+    ex = clean_output(answer() | {
+        "ended_attributes": [{"entity": "I", "key": "Likes", "value": "Australia"},
+                             {"entity": "me", "key": "likes", "value": "Japan"},          # not in the message
+                             {"entity": "me", "key": "todo", "value": ""}],               # no value
+        "ended_relations": [{"subject": "Kishan", "type": "works at", "object": "Infosys"},
+                            {"subject": "Jay", "type": "works_at", "object": "TCS"}]},    # not in the message
+        {}, message=message)
+    assert ex.ended_attributes == [{"entity": "me", "key": "likes", "value": "Australia"}]
+    assert ex.ended_relations == [{"subject": "Kishan", "type": "works_at", "object": "Infosys"}]
+    assert len(ex.dropped) == 3
+
+
+def test_prompt_shows_known_facts():
+    prompt = build_user_prompt("hi", [], [], facts=["me likes: Paris", "me todo: book flights"])
+    assert "KNOWN FACTS:\nme likes: Paris\nme todo: book flights" in prompt
 
 
 def test_symmetric_relation_given_both_ways_is_kept_once():
@@ -365,6 +384,36 @@ def test_real_batches_are_split_by_size(store, groq_llm):
                                        (day(0), "Riya lives in Pune.")], groq_llm, batch_size=2)
     assert groq_llm.calls + groq_llm.cache_hits == before + 2 and len(results) == 3
     assert {x["subject"] for x in store.relations() if x["type"] == "lives_in"} == {"Kishan", "Jay", "Riya"}
+
+
+# --- ending facts (Phase 8): the user says something is no longer true (real model) ---
+
+def test_real_no_longer_liked_is_ended(store, groq_llm):
+    store.set_attribute("me", "likes", "Australia", day(0))
+    store.set_attribute("me", "likes", "jazz", day(0))
+    r = process_message(store, "I used to really like the idea of traveling to Australia, but I'm not so keen on "
+                               "it anymore.", day(5), groq_llm)
+    assert [v for _, v in r.ended_results] == [1]
+    assert [a["value"] for a in store.attributes("me") if a["key"] == "likes"] == ["jazz"]
+    history = store.attribute_history("me", "likes")
+    assert ("Australia", False, day(5)) in [(h["value"], h["current"], h["valid_to"]) for h in history]
+
+
+def test_real_finished_todo_is_removed(store, groq_llm):
+    store.set_attribute("me", "todo", "Visit university library", day(0))
+    store.set_attribute("me", "todo", "Update research proposal", day(0))
+    process_message(store, 'I no longer need to track "Visit university library" on my to-do list. '
+                           "I've already taken care of it.", day(1), groq_llm)
+    assert [a["value"] for a in store.attributes("me") if a["key"] == "todo"] == ["Update research proposal"]
+
+
+def test_real_changed_preference_ends_old_and_adds_new(store, groq_llm):
+    store.set_attribute("me", "dislikes", "books about social dynamics", day(0))
+    process_message(store, "I used to dislike books about social dynamics, but lately I've found them "
+                           "pretty fascinating!", day(1), groq_llm)
+    attrs = {(a["key"], a["value"].lower()) for a in store.attributes("me")}
+    assert not any(k == "dislikes" for k, _ in attrs)
+    assert any(k == "likes" and "social dynamics" in v for k, v in attrs)
 
 
 def test_real_wrong_key_changes_nothing(store, tmp_path):

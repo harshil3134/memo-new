@@ -59,7 +59,7 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 | 5 | Summarize then delete | **written**, 10/11 tests pass; the "me" test waits for Groq's daily limit |
 | 6 | Recall | **written**, 21 tests pass, waiting for review |
 | 7 | Full demo + docs | **done** (main.py runs end to end; revival step waits for Groq daily limit) |
-| 8 | Benchmarks (Memora first) | |
+| 8 | Benchmarks (Memora first) | **committed** (f153417); real-model tests + smoke run wait for Groq daily limit |
 
 Also run `ollama serve` before Phase 4 and later.
 
@@ -291,6 +291,23 @@ Files:
   - Memora's "forgetting" means "the user updated or deleted it", not "it faded with time".
 - Later, the same adapter style for: LoCoMo (arXiv 2402.17753), LongMemEval, REALTALK (arXiv 2502.13270, real
   chats).
+- **As built (2026-11-30):**
+  - **8a, ending facts.** Memora's forgetting is explicit ("I no longer need to track X", "not keen on Australia
+    anymore"), which the system could not do. The extractor now returns `ended_relations` / `ended_attributes`;
+    `store.end_relation` / `store.end_attribute` close them (kept as history), applied before new facts. The prompt
+    shows KNOWN FACTS (current facts of me + named entities, `config.MAX_KNOWN_FACTS`). `todo` and `goal` are
+    multi-valued attribute keys.
+  - **8b, adapter** `memo/bench/memora.py` + `run_memora.py`. Memora copied to `third_party/Memora` (gitignored).
+    User turns only, each with the assistant's previous turn as context; replayed day by day (process_messages,
+    then consolidate as the night); questions answered on their date from `recall()` with Memora's answer prompt;
+    judged with Memora's judge prompt by our LLM (one judge); FAMA with Memora's formula. One graph per
+    persona x mode (`memora_<period>_<persona>_<forget|keep>`); reports in `results/memora/` (gitignored).
+    On a rate limit the run stops (`BenchmarkStopped`); re-running continues from the cache.
+  - Settings: `MEMORA_PERIOD`, `MEMORA_PERSONAS`, `MEMORA_MAX_SESSIONS`, `MEMORA_QUESTION_LIMIT`,
+    `MEMORA_FORGETTING_MODES` in config.
+  - **Cost:** one weekly persona = 1,220 user turns (~120 read calls) + ~15 answers + ~100 judge calls: more than
+    one day of the Groq free tier. A full weekly run (10 personas x 2 modes) needs the paid Dev Tier (estimated a
+    few dollars) or several days. Matching Table 3 needs the paper's 3 judges via OpenRouter (paid; user's call).
 
 ---
 

@@ -277,6 +277,30 @@ class MemoryStore:
             e=e, k=k, v=v, vk=v.lower(), now=now)
         return "replaced" if closed else "added"
 
+    def end_attribute(self, name: str, key: str, value: str | None, now: datetime) -> int:
+        """The user said this is no longer true: close  name.key = value  (any value if value is None).
+        The value is kept as history. Returns how many current values were closed (0 = nothing matched)."""
+        rows = self._run("""
+            MATCH (:Entity {graph_id: $graph_id, key: $e})-[:HAS_ATTR]->(a:Attribute {key: $k, current: true})
+            WHERE $vk IS NULL OR a.value_key = $vk
+            SET a.current = false, a.valid_to = $now
+            RETURN count(a) AS n""",
+            e=make_key(name), k=make_type(key), now=now,
+            vk=" ".join(value.split()).lower() if isinstance(value, str) and value.strip() else None)
+        return rows[0]["n"]
+
+    def end_relation(self, subject: str, rel_type: str, obj: str, now: datetime) -> int:
+        """The user said this link is no longer true (left a job, broke up, stopped being friends): close it.
+        Kept as history. Either direction counts for config.SYMMETRIC types. Returns how many edges were closed."""
+        t = make_type(rel_type)
+        arrow = "-" if t in config.SYMMETRIC else "->"
+        rows = self._run(f"""
+            MATCH (:Entity {{graph_id: $graph_id, key: $s}})-[r:REL {{type: $t, current: true}}]{arrow}
+                  (:Entity {{graph_id: $graph_id, key: $o}})
+            SET r.current = false, r.valid_to = $now
+            RETURN count(r) AS n""", s=make_key(subject), o=make_key(obj), t=t, now=now)
+        return rows[0]["n"]
+
     def attributes(self, name: str) -> list[dict]:
         """Current attributes of `name`: {key, value, valid_from}, sorted by key."""
         rows = self._run("""

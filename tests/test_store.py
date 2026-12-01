@@ -209,3 +209,24 @@ def test_relation_types_counts_usage(store):
     store.add_relation("Jay", "works_at", "Infosys", day(0))
     store.add_relation("Jay", "plays_in_band_with", "me", day(0), custom=True)
     assert store.relation_types() == [{"type": "works_at", "count": 2}, {"type": "plays_in_band_with", "count": 1}]
+
+
+# --- ending facts (Phase 8) ---
+
+def test_end_attribute_closes_one_value_and_keeps_history(store):
+    store.set_attribute("me", "likes", "Australia", day(0))
+    store.set_attribute("me", "likes", "jazz", day(0))
+    assert store.end_attribute("me", "likes", " australia ", day(5)) == 1
+    assert [a["value"] for a in store.attributes("me")] == ["jazz"]
+    assert {(h["value"], h["current"]) for h in store.attribute_history("me", "likes")} == {
+        ("Australia", False), ("jazz", True)}  # both added on day 0, so compared as a set
+    assert store.end_attribute("me", "likes", "Australia", day(6)) == 0  # already ended
+
+
+def test_end_relation_closes_the_link(store):
+    store.add_relation("Kishan", "works_at", "Infosys", day(0), role="CTO")
+    store.add_relation("Kishan", "friend_of", "me", day(0))
+    assert store.end_relation("Kishan", "works_at", "Infosys", day(30)) == 1
+    assert store.end_relation("me", "friend_of", "Kishan", day(31)) == 1   # symmetric: either direction
+    assert store.relations() == []
+    assert [(h["role"], h["valid_to"]) for h in store.fact_history("Kishan", "works_at")] == [("CTO", day(30))]

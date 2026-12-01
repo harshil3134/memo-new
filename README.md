@@ -4,7 +4,7 @@ A memory for a conversational assistant that works a bit like a human brain: a *
 where memories **fade over time**, come back stronger when you **talk about them again**, very important ones
 **never fade**, and faded ones leave a short **summary** behind.
 
-Status: **Phases 0-7 done** (Phase 8, benchmarks, next). Build plan and decisions: [PLAN.md](PLAN.md).
+Status: **Phases 0-8 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -65,6 +65,9 @@ default), so the long instructions are paid once per batch. The LLM (Groq `opena
 JSON schema; Ollama works too) returns, per message: entities, relations with roles, attributes, new events with
 an importance, and which known events the message talks about again (those are revived).
 
+The user can also **end** a fact ("I'm not keen on Australia anymore", "that to-do is done", "I left Infosys"):
+it is closed and kept as history. To make that work, the LLM sees the current KNOWN FACTS.
+
 Its answer is never trusted blindly (`clean_output`): names must be written in the message (or an earlier one in
 the batch), feelings and short-term states are never stored as attributes, a "new" event that repeats a known one
 counts as a mention, importance is clamped to 1-10, and everything thrown away is listed with a reason.
@@ -75,6 +78,15 @@ counts as a mention, importance is clamped to 1-10, and everything thrown away i
 question names (with roles, since-dates and past values), their details, their summaries, and their live memories
 ranked by `retention x importance/10 x relevance`, each labelled clear / fading / faint / permanent.
 Recall never revives a memory. `about(store, name, now)` shows everything about one entity.
+
+## Benchmark: Memora
+
+`run_memora.py` replays a Memora persona (ACL 2026, [arXiv 2604.20006](https://arxiv.org/abs/2604.20006)) day by
+day at the real dates, answers its questions from `recall()`, judges them with Memora's judge prompt and scores
+**FAMA** (rewards remembering what is still true and *not* mentioning what the user deleted or changed). It runs
+with forgetting on and off. Put the Memora repo in `third_party/Memora` first. Scores use one judge and our answer
+model, so compare on vs off rather than with the paper's Table 3. One weekly persona needs more tokens than the
+Groq free tier gives per day; a stopped run continues from the cache when started again.
 
 ## Setup
 
@@ -105,6 +117,7 @@ Scripts take no command-line arguments.
 | `python demo_timeline.py` | the forgetting curve on hand-made events, day by day | Neo4j |
 | `python try_extract.py` | 22 test sentences through the LLM, to check what it extracts | Neo4j + LLM |
 | `python -m memo.decay` | print the forgetting table | nothing |
+| `python run_memora.py` | Memora benchmark (settings `MEMORA_*` in config), forgetting on vs off | Neo4j + LLM + `third_party/Memora` |
 | `python -m pytest` | all tests | Neo4j + Groq key (those tests skip otherwise) |
 
 Browse the graph at http://localhost:7474 with `MATCH (n {graph_id: 'demo'}) RETURN n`.
@@ -124,6 +137,7 @@ never simulated answers. The Groq free tier allows about 200,000 tokens a day fo
 | `memo/extract.py` | messages -> graph updates (prompt, schema, checks) |
 | `memo/consolidate.py` | faded events -> summaries, then delete |
 | `memo/recall.py` | question -> plain text for an LLM |
+| `memo/bench/memora.py` | Memora benchmark: replay sessions, answer, judge, FAMA |
 
 ## Phases
 

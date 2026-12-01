@@ -51,6 +51,8 @@ MESSAGE_FIELDS = {
     "attributes": _array(_obj({"entity": STRING, "key": STRING, "value": STRING})),
     "new_events": _array(_obj({"text": STRING, "participants": _array(STRING), "importance": {"type": "integer"}})),
     "recalled_event_ids": _array(STRING),
+    "ended_relations": _array(_obj({"subject": STRING, "type": STRING, "object": STRING})),
+    "ended_attributes": _array(_obj({"entity": STRING, "key": STRING, "value": STRING})),
 }
 # One entry per message of the batch.
 SCHEMA = _obj({"messages": _array(_obj({"message_number": {"type": "integer"}, **MESSAGE_FIELDS}))})
@@ -61,10 +63,12 @@ CORE_TYPE_LINES = "\n".join(f"   {t}: {meaning}" for t, meaning in config.CORE_R
 SYSTEM_PROMPT = f"""You update the long-term memory of a personal assistant. The USER writes MESSAGES about their
 own life. You get one or more, numbered in time order with their dates. "I", "me" and "my" always mean the user,
 who is called "me" in your answer.
-Return JSON: "messages" has one entry per message (message_number = its number), each with the five lists below.
+Return JSON: "messages" has one entry per message (message_number = its number), each with the lists below.
 In each entry only use what THAT message says; earlier messages in the list may only tell you who "he", "she",
 "they" or "it" is. Describe each happening once, in the message where it first appears: if a later message
 in the list talks about it again, do not add it again. Do not guess. Empty lists are fine.
+A message may start with [the assistant had said: ...]. That is only context for the user's reply: take facts
+from what the USER says, never from what the assistant said.
 
 1. entities: the people, places, pets, organisations and things this message names.
    kind is one of: {", ".join(KINDS_FOR_LLM)} (companies, schools, cars, objects = thing).
@@ -126,6 +130,13 @@ in the list talks about it again, do not add it again. Do not guess. Empty lists
    happened (the package arrived), put the known id here AND add the new part to new_events.
    Most messages recall nothing: then the list is empty.
 
+6. ended_relations and ended_attributes: facts that the user says are NO LONGER TRUE: they stopped liking
+   something, finished or removed a to-do item, gave up a goal, left a job, moved out, broke up. Use the exact
+   names, type, key and value from KNOWN FACTS when the fact is there. The fact is closed and kept as history.
+   A changed preference is both: "I used to dislike jazz, now I love it" -> ended_attributes: me dislikes "jazz",
+   and attributes: me likes "jazz". A single new value (a new budget, a new city) needs no ended entry: the new
+   value replaces the old one by itself.
+
 EXAMPLES
 "My friend Sam lives in Pune and has a cat called Tom."
   -> relations: Sam friend_of me, Sam lives_in Pune, Sam has_pet Tom. new_events: none (only facts).
@@ -143,7 +154,11 @@ EXAMPLES
 "Had coffee with Lisa." -> new_events: "I had coffee with Lisa", importance 2.
 "Lisa and I argued about the rent, I'm annoyed." -> new_events: "I argued with Lisa about the rent", importance 5.
 "Max moved to Delhi for a new job at Wipro."
-  -> relations: Max lives_in Delhi, Max works_at Wipro. new_events: "Max moved to Delhi for a new job", importance 7."""
+  -> relations: Max lives_in Delhi, Max works_at Wipro. new_events: "Max moved to Delhi for a new job", importance 7.
+"Add 'book flights' to my to-do list." -> attributes: me todo "book flights".
+"I no longer need to track 'book flights', it's done." (KNOWN FACTS has me todo: book flights)
+  -> ended_attributes: me todo "book flights". new_events: "I booked the flights", importance 2.
+"I'm not keen on Paris anymore." (KNOWN FACTS has me likes: Paris) -> ended_attributes: me likes "Paris"."""
 
 
 @dataclass
@@ -154,6 +169,8 @@ class Extraction:
     attributes: list[dict] = field(default_factory=list)          # {entity, key, value}
     new_events: list[dict] = field(default_factory=list)          # {text, participants, importance}
     recalled_event_ids: list[str] = field(default_factory=list)
+    ended_relations: list[dict] = field(default_factory=list)     # {subject, type, object}: no longer true
+    ended_attributes: list[dict] = field(default_factory=list)    # {entity, key, value}: no longer true
     dropped: list[str] = field(default_factory=list)
 
 
@@ -167,6 +184,7 @@ class MessageResult:
     attribute_results: list[tuple[dict, str]] = field(default_factory=list)  # (attribute, "added"/"exists"/...)
     new_event_ids: list[str] = field(default_factory=list)
     revived_event_ids: list[str] = field(default_factory=list)
+    ended_results: list[tuple[dict, int]] = field(default_factory=list)  # (ended fact, how many were closed)
     error: str | None = None             # set when the LLM failed; then nothing was changed
 
 
@@ -209,9 +227,25 @@ def candidate_events(store: MemoryStore, known: list[dict], limit: int | None = 
     return ranked[:limit]
 
 
-def build_user_prompt(messages, known: list[dict], candidates: list[dict], used_types: list[str] = ()) -> str:
+def known_facts(store: MemoryStore, known: list[dict], limit: int | None = None) -> list[str]:
+    """Current facts about the user and the known entities, so the LLM can end or update the exact stored fact.
+    Lines like "me likes: Paris" and "Kishan works_at Infosys (role: CTO)"."""
+    limit = config.MAX_KNOWN_FACTS if limit is None else limit
+    lines = []
+    for name in [config.SELF_NAME] + [e["name"] for e in known]:
+        for a in store.attributes(name):
+            lines.append(f"{name} {a['key']}: {a['value']}")
+        for link in store.links(name):
+            role = f" (role: {link['role']})" if link["role"] else ""
+            lines.append(f"{link['subject']} {link['type']} {link['object']}{role}")
+    return list(dict.fromkeys(lines))[:limit]  # no duplicates (a link between two known entities)
+
+
+def build_user_prompt(messages, known: list[dict], candidates: list[dict], used_types: list[str] = (),
+                      facts: list[str] = ()) -> str:
     """messages: [(time, text), ...] in time order (a plain string = one message without a date).
-    used_types: relation types already in the graph that are not core types (the LLM must reuse them)."""
+    used_types: relation types already in the graph that are not core types (the LLM must reuse them).
+    facts: current facts (known_facts) the messages may end or update."""
     if isinstance(messages, str):
         messages = [(None, messages)]
     names = ", ".join(f"{e['name']} ({e['kind']})" for e in known) or "none"
@@ -223,7 +257,8 @@ def build_user_prompt(messages, known: list[dict], candidates: list[dict], used_
     types = ", ".join(used_types) or "none"
     lines = "\n".join(f"[{i}]{f' ({when:%Y-%m-%d})' if when else ''} {text}"
                       for i, (when, text) in enumerate(messages, start=1))
-    return (f"KNOWN ENTITIES: {names}\n\nKNOWN EVENTS:\n{events}\n\n"
+    fact_lines = "\n".join(facts) or "none"
+    return (f"KNOWN ENTITIES: {names}\n\nKNOWN FACTS:\n{fact_lines}\n\nKNOWN EVENTS:\n{events}\n\n"
             f"RELATION TYPES ALREADY USED: {types}\n\nMESSAGES FROM THE USER:\n{lines}")
 
 
@@ -422,6 +457,27 @@ def clean_output(raw: dict, candidates: dict[str, str], message: str | None = No
         out.new_events.append({"text": text, "participants": participants, "importance": importance})
 
     out.recalled_event_ids = recalled
+
+    for item in _list(raw, "ended_relations", out.dropped):
+        subject = _clean_name(item.get("subject")) if isinstance(item, dict) else None
+        obj = _clean_name(item.get("object")) if isinstance(item, dict) else None
+        rel_type = item.get("type") if isinstance(item, dict) else None
+        if subject is None or obj is None or not isinstance(rel_type, str) or not rel_type.strip():
+            out.dropped.append(f"incomplete ended relation: {item!r}")
+        elif not (in_message(subject, message) and in_message(obj, message)):
+            out.dropped.append(f"ended relation names someone not in the message: {item!r}")
+        else:
+            out.ended_relations.append({"subject": subject, "type": make_type(rel_type), "object": obj})
+    for item in _list(raw, "ended_attributes", out.dropped):
+        entity = _clean_name(item.get("entity")) if isinstance(item, dict) else None
+        key, value = (item.get("key"), item.get("value")) if isinstance(item, dict) else (None, None)
+        value = " ".join(value.split()) if isinstance(value, str) else ""
+        if entity is None or not isinstance(key, str) or not key.strip() or not value:
+            out.dropped.append(f"incomplete ended attribute: {item!r}")
+        elif not (in_message(entity, message) and value_in_message(value, message)):
+            out.dropped.append(f"ended attribute not in the message: {item!r}")
+        else:
+            out.ended_attributes.append({"entity": entity, "key": make_type(key), "value": value})
     return out
 
 
@@ -455,7 +511,8 @@ def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -
                              candidate_event_ids=candidate_ids, extraction=Extraction()) for _, text in batch]
     try:
         used_types = [t["type"] for t in store.relation_types() if t["type"] not in config.CORE_RELATION_TYPES]
-        raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(batch, known, candidates, used_types), SCHEMA)
+        raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(batch, known, candidates, used_types,
+                                                             known_facts(store, known)), SCHEMA)
     except LLMInvalidOutput:
         if len(batch) > 1:  # a shorter answer usually fits: do each half on its own
             half = len(batch) // 2
@@ -487,6 +544,11 @@ def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -
 
 
 def _apply(store: MemoryStore, ex: Extraction, now: datetime, result: MessageResult) -> None:
+    # Ended facts first, so "I used to dislike jazz, now I love it" closes the old fact before adding the new one.
+    for rel in ex.ended_relations:
+        result.ended_results.append((rel, store.end_relation(rel["subject"], rel["type"], rel["object"], now)))
+    for attr in ex.ended_attributes:
+        result.ended_results.append((attr, store.end_attribute(attr["entity"], attr["key"], attr["value"], now)))
     kinds = {make_key(e["name"]): e["kind"] for e in ex.entities}
     for e in ex.entities:
         store.add_entity(e["name"], e["kind"])
