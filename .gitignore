@@ -1,0 +1,13 @@
+CLAUDE.md
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# LLM answer cache and downloaded benchmark data (Phase 4 / Phase 8)
+cache/
+third_party/
+
+# Secrets (API keys). Never commit.
+.env

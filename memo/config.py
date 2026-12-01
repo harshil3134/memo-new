@@ -1,0 +1,150 @@
+"""All settings for memo-new. Edit the values here; scripts take no command-line arguments.
+
+Later phases add their settings to this file (forgetting curve, LLM prompts, benchmarks).
+"""
+
+import os
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = PROJECT_ROOT / ".env"  # secrets live here (gitignored), one KEY=value per line
+
+
+def _read_env_file(path: Path) -> dict:
+    """Read KEY=value lines from the .env file. Blank lines and # comments are skipped."""
+    values = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+_env = _read_env_file(ENV_FILE)
+
+# --- Neo4j (a local instance created and started in Neo4j Desktop) ---
+NEO4J_URI = "bolt://localhost:7687"
+NEO4J_USER = "neo4j"
+NEO4J_PASSWORD = _env.get("NEO4J_PASSWORD", "")  # set in .env (not committed): NEO4J_PASSWORD=...
+
+# Every node carries a graph_id, so many conversations can share one Neo4j database
+# (Neo4j Community has only one). The demo uses this id; benchmarks use one id per conversation.
+DEFAULT_GRAPH_ID = "demo"
+
+# --- Forgetting curve (Phase 1, memo/decay.py) ---
+# retention = exp(-days_since_last_mention / S). A memory is forgotten when retention < FORGET_THRESHOLD,
+# i.e. after S * ln(1 / FORGET_THRESHOLD) days, which is about 2.3 * S days for a threshold of 0.1.
+# Starting stability S (days) for each importance score:
+STABILITY_BY_IMPORTANCE = {
+    1: 4,    # forgotten after ~9 days    (e.g. "Kishan helped me deliver a package")
+    2: 5,    # ~12 days
+    3: 6,    # ~14 days
+    4: 10,   # ~23 days
+    5: 20,   # ~46 days                   (e.g. "watched a horror movie with Kishan, then dinner")
+    6: 30,   # ~69 days
+    7: 60,   # ~4.5 months
+    8: 180,  # ~14 months
+}
+PERMANENT_IMPORTANCE = 9   # importance >= this never fades (e.g. "I had head surgery when I was 8")
+FORGET_THRESHOLD = 0.1     # retention below this = forgotten
+RECALL_GROWTH = 2.0        # each mention multiplies S by this (spaced repetition)
+FORGETTING_ENABLED = True  # False = nothing is ever forgotten (to measure what forgetting costs in benchmarks)
+
+# --- Graph (Phase 2, memo/store.py) ---
+SELF_NAME = "me"  # the user's own node; it always has kind "self"
+ENTITY_KINDS = {"self", "person", "place", "pet", "thing"}  # "thing" = not known yet
+# Relations = links between two entities (people, places, pets, organisations, owned things).
+# Facts that can only have one current value. Adding a new value closes the old edge (kept as history).
+SINGLE_VALUED = {"lives_in", "born_in", "from"}  # works_at is not: people can have two jobs
+# Relations that mean the same both ways: "A friend_of B" = "B friend_of A", so only one edge is kept.
+SYMMETRIC = {"friend_of", "partner_of", "married_to", "sibling_of", "relative_of", "colleague_of",
+             "neighbour_of"}
+# Relation types are OPEN: the LLM may name a new one when nothing fits. To stop duplicates, every prompt lists
+# these core types plus all types already used in the graph, and the LLM must reuse one when the meaning matches.
+# Types not in this dict are stored with custom = true. A relation can carry a role (works_at {role: "CTO"}).
+CORE_RELATION_TYPES = {
+    # people
+    "friend_of": "friends", "partner_of": "romantic partner / dating", "married_to": "spouse",
+    "parent_of": "subject is the parent of object", "child_of": "subject is the child of object",
+    "sibling_of": "brother or sister (role = brother / sister / twin)",
+    "relative_of": "any other family (role = cousin / uncle / aunt / grandparent / in-law ...)",
+    "colleague_of": "work together (role = how, e.g. teammate)",
+    "manager_of": "subject manages / is the boss of object", "mentor_of": "subject teaches or mentors object",
+    "neighbour_of": "live next to each other",
+    # organisations and places
+    "works_at": "employed by an organisation (role = job title: CEO, CTO, director, project manager...)",
+    "studies_at": "school / college / university (role = course or year)",
+    "member_of": "club, team, band, group (role = position in it)",
+    "lives_in": "current home city or place", "from": "hometown / where they come from",
+    "born_in": "place of birth",
+    # things
+    "has_pet": "owns an animal", "owns": "owns a thing (car, house, company...)",
+}
+MAX_RELATION_TYPE_WORDS = 4  # a longer type name is more likely an event ("went_to_cinema_with_on_friday")
+MAX_ROLE_WORDS = 6
+
+# Attributes = plain values about one entity (birthday, job, hobby...). Stored as (:Attribute) nodes with history.
+# Keys are free snake_case words; these are suggested to the LLM so the same thing gets the same key.
+ATTRIBUTE_KEYS = ["birthday", "age", "job", "hobby", "likes", "dislikes", "allergy", "diet", "nickname",
+                  "language", "appearance"]  # no "health"/"mood": they invite short-term states ("really sick")
+# Keys for passing states. They are dropped even if the LLM uses them: a mood is not a lasting fact, and
+# attributes never fade. Feelings belong in the event that caused them.
+TEMPORARY_ATTRIBUTE_KEYS = {"emotion", "emotions", "mood", "feeling", "feelings", "state", "current_state",
+                            "status", "condition", "current_condition"}
+# Keys that can hold several values at once. Every other key has one current value: a new one closes the old.
+MULTI_VALUED_ATTRIBUTES = {"hobby", "likes", "dislikes", "allergy", "language", "nickname", "personality"}
+
+# --- Summaries of faded events (Phase 5, memo/consolidate.py) ---
+SUMMARY_MAX_WORDS = 80  # one summary per entity; old summary + newly faded events are merged into it
+
+# --- Recall (Phase 6, memo/recall.py) ---
+RECALL_K = 10            # how many memories (events) recall() returns at most
+# How sure a memory "feels", from its retention: >= CLEAR is "clear", >= FADING is "fading", else "faint".
+RECALL_CLEAR = 0.6
+RECALL_FADING = 0.3
+# Relevance of an event to the question: it involves someone the question names -> 1.0, only a neighbour of
+# them (e.g. Kishan's brother) -> NEIGHBOUR_WEIGHT; each content word shared with the question adds WORD_BONUS.
+RECALL_NEIGHBOUR_WEIGHT = 0.5
+RECALL_WORD_BONUS = 0.5
+
+# --- LLM (Phase 4, memo/llm.py) ---
+LLM_PROVIDER = "groq"   # "groq" (cloud API) or "ollama" (local, start with: ollama serve)
+LLM_TEMPERATURE = 0     # 0 = (almost) the same answer for the same prompt
+LLM_SEED = 42
+LLM_TIMEOUT = 300       # seconds per call
+LLM_MAX_RETRIES = 4     # retries when the API says "too many requests" (HTTP 429) or has a server error
+LLM_MAX_WAIT = 30       # seconds; if the API asks us to wait longer (e.g. the daily token limit), stop with an error
+LLM_CACHE_ENABLED = True  # same provider + model + prompt -> answer read from disk, no API call
+LLM_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "llm"
+
+# Groq (https://console.groq.com). Put the key in .env in the project root:  GROQ_API_KEY=gsk_...
+# It is read from there (or from the environment), never written in this file, so it can't end up in git.
+# More keys: add more lines whose name starts with GROQ (e.g. GROQ_API_KEY_2=gsk_...). They are used in file
+# order: when one key hits its daily limit or is rejected, the client switches to the next one.
+GROQ_API_KEYS = [v for k, v in _env.items() if k.upper().startswith("GROQ") and v] or \
+                ([os.environ["GROQ_API_KEY"]] if os.environ.get("GROQ_API_KEY") else [])
+GROQ_API_KEY = GROQ_API_KEYS[0] if GROQ_API_KEYS else ""
+GROQ_URL = "https://api.groq.com/openai/v1"
+# gpt-oss models support strict JSON schemas (the answer always matches). 20b is cheaper and faster.
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_REASONING_EFFORT = "medium"  # gpt-oss "thinks" before answering: "low", "medium" or "high"
+
+# Ollama (local)
+OLLAMA_URL = "http://localhost:11434"
+OLLAMA_MODEL = "qwen2.5:7b-instruct-q4_K_M"
+OLLAMA_NUM_CTX = 8192   # context window in tokens (Ollama's default is smaller)
+
+# --- Reading messages (Phase 4, memo/extract.py) ---
+SELF_ALIASES = {"me", "i", "myself", "user", "the user"}  # names the LLM may use for the user -> SELF_NAME
+# Messages per LLM call. The ~2,300 tokens of instructions are paid once per batch, not once per message.
+# Keep a batch well under Groq's free-tier 8,000 tokens per minute (instructions + messages + answer).
+BATCH_SIZE = 10
+MAX_CANDIDATE_EVENTS = 20  # how many known events the LLM is shown to spot "this was mentioned again"
+# A "new" event whose words overlap a known event at least this much (Jaccard, 0-1) is treated as a mention
+# of that event instead, because small models often re-add an event instead of recalling it.
+DUPLICATE_OVERLAP = 0.6
+# Small words left out of that overlap, so "I ... the ... my" doesn't make different events look the same.
+STOPWORDS = {"i", "me", "my", "a", "an", "the", "and", "with", "to", "of", "at", "in", "on", "for", "we", "our",
+             "was", "were", "had", "it", "is", "that", "then", "today", "yesterday", "last", "night"}
