@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from memo import config
-from memo.llm import LLMError
+from memo.llm import LLMError, LLMInvalidOutput
 from memo.store import MemoryStore, make_key, make_type
 
 KINDS_FOR_LLM = sorted(config.ENTITY_KINDS - {"self"})
@@ -436,7 +436,8 @@ def process_messages(store: MemoryStore, messages: list[tuple[datetime, str]], l
                      batch_size: int | None = None) -> list[MessageResult]:
     """Read messages [(time, text), ...] in time order, config.BATCH_SIZE per LLM call. One result per message.
 
-    Each batch sees what the earlier batches added to the store.
+    Each batch sees what the earlier batches added to the store. If the model's answer for a batch does not fit
+    the schema (even after asking twice), the batch is split in half and each half is sent on its own.
     """
     size = batch_size or config.BATCH_SIZE
     results = []
@@ -455,6 +456,13 @@ def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -
     try:
         used_types = [t["type"] for t in store.relation_types() if t["type"] not in config.CORE_RELATION_TYPES]
         raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(batch, known, candidates, used_types), SCHEMA)
+    except LLMInvalidOutput:
+        if len(batch) > 1:  # a shorter answer usually fits: do each half on its own
+            half = len(batch) // 2
+            return _process_batch(store, batch[:half], llm) + _process_batch(store, batch[half:], llm)
+        for r in results:
+            r.error = "the model's answer did not fit the schema, even for this message alone"
+        return results
     except LLMError as e:
         for r in results:
             r.error = str(e)

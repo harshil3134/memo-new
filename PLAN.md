@@ -58,7 +58,7 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 | 4 | LLM reads free text | **reworked**, 119 tests pass (incl. real Groq), try_extract checked, waiting for review |
 | 5 | Summarize then delete | **written**, 10/11 tests pass; the "me" test waits for Groq's daily limit |
 | 6 | Recall | **written**, 21 tests pass, waiting for review |
-| 7 | Full demo + docs | |
+| 7 | Full demo + docs | **done** (main.py runs end to end; revival step waits for Groq daily limit) |
 | 8 | Benchmarks (Memora first) | |
 
 Also run `ollama serve` before Phase 4 and later.
@@ -263,6 +263,14 @@ Files:
   fading, revival via mention, a summary replacing faded events, the surgery staying, the Kishan-moves fact update,
   and `about("Kishan")` at the end.
 - Final README and CLAUDE.md.
+- **As built (2026-11-30):** `main.py` = 10 messages over 120 days, checkpoints [5, 14, 35, 60, 120] (sweep +
+  consolidate), then recall + about. Old timeline demo kept as `demo_timeline.py` (graph `demo_timeline`).
+  Run result: facts/roles/birthday extracted, pen + package summarized on day 14, movie merged into Kishan's summary
+  on day 60, surgery permanent, Valasan kept as history. The day-6 revival batch hit the Groq daily limit.
+- Robustness found by the demo: Groq sometimes rejects the model's answer ("Failed to validate JSON") for a big
+  batch. `LLMInvalidOutput`: ask once more, then `_process_batch` splits the batch in half.
+- Token use measured: a 7-message batch = 2,736 prompt + 3,072 completion tokens, of which **2,819 are hidden
+  reasoning**. `GROQ_REASONING_EFFORT = "low"` would cut most of that (quality to be checked).
 
 ### Phase 8 — Benchmarks (`memo/bench/memora.py`)
 - Memora (ACL 2026, arXiv 2604.20006) is already cloned at `../TRACE-Mem/third_party/Memora` (commit a6493188).

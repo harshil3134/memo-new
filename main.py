@@ -1,97 +1,105 @@
-"""Demo (Phases 2-3): build the example graph, add events, and watch them fade over simulated days.
-Run: python main.py
+"""Full demo (Phase 7): a free-text conversation over four simulated months, read by the LLM.
+Run: python main.py   (needs Neo4j and the LLM from config.LLM_PROVIDER; answers are cached in cache/llm/)
 
-See it in the browser at http://localhost:7474 with:  MATCH (n {graph_id: 'demo'}) RETURN n
+What it shows:
+- the LLM turning normal sentences into people, relations (with roles), details and events with an importance
+- events fading on the forgetting curve, and a mention bringing one back
+- faded events folded into a short summary on each person, then deleted
+- the head-surgery memory staying (importance 10 = permanent)
+- Kishan moving: the old place is kept as history
+- recall() for a question, and about("Kishan") at the end
+
+See the graph at http://localhost:7474 with:  MATCH (n {graph_id: 'demo'}) RETURN n
 """
 
 from datetime import datetime, timedelta
 
 from memo import config
 from memo.clock import SimClock
-from memo.decay import days_between
+from memo.consolidate import consolidate
+from memo.extract import process_messages
+from memo.llm import make_llm
+from memo.recall import about, recall
 from memo.store import MemoryStore
 
 GRAPH_ID = config.DEFAULT_GRAPH_ID
 START = datetime(2026, 1, 1)
-RESET_FIRST = True  # delete this graph_id's old data before building
-CHECK_DAYS = [0, 3, 5, 7, 10, 12, 14, 21, 28, 30, 45, 47, 60, 90, 365]  # days to print the retention table
+RESET_FIRST = True
+
+# (day, message) in time order: what the user tells the assistant.
+CONVERSATION = [
+    (0, "My friend Kishan lives in Valasan. He has a dog called Ruby."),
+    (0, "Jay is Kishan's brother, and he's my friend too."),
+    (0, "I had head surgery when I was 8. Please remember this."),
+    (1, "Kishan helped me deliver a package today."),
+    (2, "Jay gave me a pen at college."),
+    (3, "Watched a horror movie with Kishan last night, then we had dinner. I was so scared but it was fun!"),
+    (6, "That package Kishan helped me with finally arrived at my aunt's place."),
+    (20, "Kishan moved to Ahmedabad for his new job at Infosys. He's the CTO there!"),
+    (45, "Jay started working at TCS as a project manager."),
+    (90, "Kishan's birthday is on 12 March."),
+]
+# Days on which the assistant "sleeps": faded events are summarized and deleted.
+CHECKPOINTS = [5, 14, 35, 60, 120]  # day 6 comes after day 5, so the package is a known event by then
+QUESTION = "Where does Kishan live and work, and what have we done together?"
 
 
-def print_graph(store: MemoryStore) -> None:
-    print("Entities:")
-    for e in store.entities():
-        print(f"  {e['name']:<10} ({e['kind']})")
-    print("Current facts:")
-    for r in store.relations():
-        print(f"  {r['subject']} -[{r['type']}]-> {r['object']}")
-
-
-def build_people(store: MemoryStore, now: datetime) -> None:
-    store.add_relation("Kishan", "friend_of", "me", now, subject_kind="person")
-    store.add_relation("Kishan", "lives_in", "Valasan", now, object_kind="place")
-    store.add_relation("Kishan", "has_pet", "Ruby", now, object_kind="pet")
-    store.add_relation("Jay", "brother_of", "Kishan", now, subject_kind="person")
-    store.add_relation("Jay", "friend_of", "me", now)
-
-
-def add_events(store: MemoryStore, now: datetime) -> dict[str, str]:
-    """Short label -> event id."""
-    return {
-        "package": store.add_event("Kishan helped me deliver a package", ["Kishan"], 2, now),
-        "pen": store.add_event("Jay gave me a pen", ["Jay"], 2, now),
-        "movie": store.add_event("Watched a horror movie with Kishan, then dinner", ["Kishan"], 5, now),
-        "surgery": store.add_event("I had head surgery when I was 8", [], 10, now),
-    }
+def show_events(store: MemoryStore, now: datetime) -> None:
+    for ev in store.events(status="live"):
+        s = ev["strength"]
+        strength = "permanent" if s.permanent else f"retention {s.retention(now):.2f}"
+        print(f"    [{ev['importance']:>2}] {ev['text']}  ({strength})")
 
 
 def main() -> None:
+    llm = make_llm()
     clock = SimClock(START)
+    print(f"LLM: {config.LLM_PROVIDER} / {llm.model}, batch size {config.BATCH_SIZE}\n")
     with MemoryStore(GRAPH_ID) as store:
         if RESET_FIRST:
             store.clear()
+            store.add_entity("me")
 
-        build_people(store, clock.now)
-        ids = add_events(store, clock.now)
-        print(f"=== Day 0 (graph_id = {GRAPH_ID!r}) ===")
-        print_graph(store)
-        print("Events:")
-        for e in store.events():
-            s = e["strength"]
-            lasts = "never fades" if s.permanent else f"forgotten on day {days_between(START, s.forget_date()):.1f}"
-            print(f"  [{e['id']}] imp {e['importance']:>2}  {e['text']}  ({', '.join(e['participants'])}; {lasts})")
+        pending = list(CONVERSATION)
+        for checkpoint in CHECKPOINTS:
+            # 1. Read everything said up to this day (in batches, each message at its own time).
+            todo = [(START + timedelta(days=d), text) for d, text in pending if d < checkpoint]
+            pending = [(d, text) for d, text in pending if d >= checkpoint]
+            if todo:
+                results = process_messages(store, todo, llm)
+                for (when, text), r in zip(todo, results):
+                    print(f"day {(when - START).days:>3}  \"{text}\"")
+                    if r.error:
+                        print(f"         ERROR: {r.error}")
+                        continue
+                    for rel, status in r.relation_results:
+                        role = f" {{{rel['role']}}}" if rel["role"] else ""
+                        print(f"         fact   {rel['subject']} -[{rel['type']}{role}]-> {rel['object']}  ({status})")
+                    for attr, _ in r.attribute_results:
+                        print(f"         detail {attr['entity']}.{attr['key']} = {attr['value']}")
+                    for ev in r.extraction.new_events:
+                        print(f"         event  [{ev['importance']}] {ev['text']}")
+                    for event_id in r.revived_event_ids:
+                        print(f"         mention brings back: {store.get_event(event_id)['text']}")
 
-        labels = list(ids)
-        print("\n=== Timeline: retention (1.0 = fresh, below "
-              f"{config.FORGET_THRESHOLD} = forgotten and flagged by sweep) ===")
-        print(f"{'day':>5}  " + "  ".join(f"{name:>8}" for name in labels) + "   what happened")
-        for d in CHECK_DAYS:
-            clock.move_to(START + timedelta(days=d))
-            notes = []
-            if d == 5:
-                store.mention_event(ids["package"], clock.now)
-                notes.append("package mentioned again")
-            if d == 30:
-                result = store.add_relation("Kishan", "lives_in", "Ahmedabad", clock.now, object_kind="place")
-                notes.append(f"Kishan moves to Ahmedabad ({result})")
-            flagged = store.sweep(clock.now)
-            notes += [f"{label} faded" for label, i in ids.items() if i in flagged]
+            # 2. Sleep: forgotten events become summaries and are deleted.
+            clock.move_to(START + timedelta(days=checkpoint))
+            result = consolidate(store, clock.now, llm)
+            print(f"\n=== day {checkpoint}: {len(result.deleted)} faded event(s) summarized and deleted ===")
+            for name, text in result.summaries.items():
+                print(f"    summary of {name}: {text}")
+            for name, error in result.errors.items():
+                print(f"    could not summarize {name} (events kept): {error}")
+            print("  still remembered:")
+            show_events(store, clock.now)
+            print()
 
-            cells = []
-            for label in labels:
-                ev = store.get_event(ids[label])
-                cells.append(f"{'faded':>8}" if ev["faded"] else f"{ev['strength'].retention(clock.now):>8.2f}")
-            print(f"{d:>5}  " + "  ".join(cells) + "   " + "; ".join(notes))
-
-        print("\nWhere Kishan lived:")
-        for h in store.fact_history("Kishan", "lives_in"):
-            until = h["valid_to"].date() if h["valid_to"] else "now"
-            print(f"  {h['object']:<10} {h['valid_from'].date()} -> {until}")
-
-        print(f"\nStill remembered: {[e['text'] for e in store.events(status='live')]}")
-        print(f"Faded (flagged; Phase 5 will summarize then delete them): "
-              f"{[e['text'] for e in store.events(status='faded')]}")
-        print(f"Stats: {store.stats()}")
-        print(f"View it: http://localhost:7474  ->  MATCH (n {{graph_id: '{GRAPH_ID}'}}) RETURN n")
+        print("=" * 100)
+        print(f"recall(\"{QUESTION}\")\n")
+        print(recall(store, QUESTION, clock.now))
+        print("\n" + "=" * 100)
+        print(about(store, "Kishan", clock.now))
+        print(f"\nLLM calls: {llm.calls}, answered from cache: {llm.cache_hits}. Stats: {store.stats()}")
 
 
 if __name__ == "__main__":

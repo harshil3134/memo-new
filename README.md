@@ -1,49 +1,50 @@
 # memo-new
 
 A memory for a conversational assistant that works a bit like a human brain: a **graph** centred on you,
-where memories **fade over time**, come back stronger when you **talk about them again**, and very important
-ones **never fade**.
+where memories **fade over time**, come back stronger when you **talk about them again**, very important ones
+**never fade**, and faded ones leave a short **summary** behind.
 
-Status: **Phase 1 (forgetting math) done**. See [Phases](#phases) and the detailed build plan in [PLAN.md](PLAN.md).
+Status: **Phases 0-7 done** (Phase 8, benchmarks, next). Build plan and decisions: [PLAN.md](PLAN.md).
 
 ## The idea
 
 ```
-            friend_of                 lives_in
-   Kishan ─────────────► me    Kishan ─────────► Valasan
-     ▲                   ▲     Kishan ─has_pet─► Ruby (dog)
-     │ brother_of        │ friend_of
-    Jay ─────────────────┘
+   Kishan ─friend_of──────────────► me ◄──relative_of {cousin}── Riya
+   Kishan ─lives_in───────────────► Ahmedabad        (before: Valasan, kept as history)
+   Kishan ─works_at {role: CTO}───► Infosys ◄──works_at {role: intern}── Riya
+   Kishan ─has_pet────────────────► Ruby (pet)
+   Jay ───sibling_of {brother}────► Kishan
+   Kishan.birthday = "12 March"
 
-   [event] "Kishan helped me deliver a package"   (low impact, fades in ~1-2 weeks)
-   [event] "Kishan and I watched a horror movie"   (mid impact, lasts ~2 months)
-   [event] "I had head surgery when I was 8"       (very high impact, permanent)
+   [event] "Kishan helped me deliver a package"   importance 2: fades in ~2 weeks
+   [event] "I watched a horror movie with Kishan"  importance 5: fades in ~7 weeks
+   [event] "I had head surgery when I was 8"       importance 10: permanent
+   [summary of Kishan] "In early 2026 Kishan often helped me with errands..."
 ```
-
-Three kinds of things live in the graph:
 
 | Kind | Examples | Fades? |
 |---|---|---|
-| **Entities** (nodes) | me, Kishan, Jay, Ruby, Valasan | no |
-| **Relations / facts** (edges) | Kishan friend_of me, Kishan lives_in Valasan | no, but they get **updated**: if Kishan moves, the old fact gets an end date and stays as history |
-| **Events** (nodes linked to people) | "watched a horror movie" | **yes**, following the forgetting curve |
+| **Entities** (nodes) | me, Kishan, Ruby, Infosys, "my band" | no |
+| **Relations** (edges, with an optional role) | Kishan works_at Infosys {role: CTO} | no, but a change (a move, a promotion) closes the old edge and keeps it as history |
+| **Attributes** (values with history) | Kishan.birthday = "12 March", dad.job = "doctor" | no, but a new job replaces the old one (kept as history) |
+| **Events** (linked to everyone involved) | "watched a horror movie with Kishan" | **yes**, on the forgetting curve |
+| **Summaries** (one per entity) | "Kishan often helped me with errands" | no, rewritten when more events fade |
+
+Relation types are **open**: the LLM sees core types (friend_of, works_at, relative_of, ...) and every type the
+graph already uses, and must reuse one when the meaning matches, so the graph doesn't fill with synonyms.
 
 ## Forgetting curve
-
-Each event has a stability `S` (in days) and a retention (memory strength):
 
 ```
 retention = exp(-days_since_last_mention / S)
 ```
 
-- **Importance 1-10 sets the starting S.** Low impact gives a small S (fades in ~1-2 weeks), mid impact a larger S
-  (~2 months), and importance >= 9 is permanent.
-- **Mentioning a memory again** resets its clock and doubles S, like spaced repetition. A memory you bring up
-  a few times lasts much longer.
-- **Below retention 0.1 the memory has faded.** Faded events about a person get **summarized** by the LLM into
-  one short note on that person (e.g. "Kishan often helps me with errands"), and then the details are deleted.
+- **Importance 1-10 (judged by the LLM) sets the starting S.** Importance >= 9 is permanent.
+- **Mentioning a memory again** resets its clock and doubles S, like spaced repetition.
+- **Below retention 0.1 the memory has faded.** Faded events are summarized into each involved person's summary
+  by the LLM, then deleted. If the LLM call fails, the events are kept and tried again later.
 
-How long each importance level lasts (`python -m memo.decay`, numbers set in `memo/config.py`):
+How long each importance level lasts (`python -m memo.decay`, numbers in `memo/config.py`):
 
 | Importance | S (days) | Forgotten after | ...if mentioned once on day 3 |
 |---|---|---|---|
@@ -57,34 +58,23 @@ How long each importance level lasts (`python -m memo.decay`, numbers set in `me
 | 8 | 180 | 14 months | 2.3 years |
 | 9-10 | inf | never | never |
 
-## Reading free text
+## How a message is read
 
-A local LLM (Ollama, `qwen2.5:7b-instruct`) reads normal sentences like *"Kishan's brother Jay is also my friend"* and
-pulls out the people, relations, facts and events, with an impact score. It also decides whether a message
-**brings up an old memory** (which revives it) or adds a new one.
+`process_messages(store, [(time, text), ...], llm)` sends messages to the LLM in **batches** (10 per call by
+default), so the long instructions are paid once per batch. The LLM (Groq `openai/gpt-oss-120b` with a strict
+JSON schema; Ollama works too) returns, per message: entities, relations with roles, attributes, new events with
+an importance, and which known events the message talks about again (those are revived).
+
+Its answer is never trusted blindly (`clean_output`): names must be written in the message (or an earlier one in
+the batch), feelings and short-term states are never stored as attributes, a "new" event that repeats a known one
+counts as a mention, importance is clamped to 1-10, and everything thrown away is listed with a reason.
 
 ## Recall
 
-Memories are ranked by `retention × importance × relevance`, plus the people linked to whoever you named.
-
-## Phases
-
-Built one phase at a time; each phase is reviewed before the next.
-
-| # | Phase | Main files |
-|---|---|---|
-| 0 | Setup: repo, venv, Neo4j Desktop + Ollama check | `memo/config.py`, `check_setup.py` |
-| 1 | Forgetting math (plain Python) | `memo/decay.py`, `tests/test_decay.py` |
-| 2 | Graph in Neo4j: entities, relations, fact history | `memo/store.py`, `main.py` |
-| 3 | Events + clock: fading, revival, permanent | `memo/store.py`, `main.py` |
-| 4 | LLM reads free text | `memo/llm.py`, `memo/extract.py` |
-| 5 | Summarize then delete | `memo/consolidate.py` |
-| 6 | Recall | `memo/recall.py` |
-| 7 | Full demo + docs | `main.py`, README |
-| 8 | Benchmarks (Memora first; later LoCoMo, LongMemEval, REALTALK) | `memo/bench/` |
-
-Built in for benchmarks: every node has a `graph_id` (one per conversation), the clock can follow real message
-dates, and forgetting can be switched off to measure what it costs.
+`recall(store, question, now)` returns plain text for an LLM to answer from: the facts about the people the
+question names (with roles, since-dates and past values), their details, their summaries, and their live memories
+ranked by `retention x importance/10 x relevance`, each labelled clear / fading / faint / permanent.
+Recall never revives a memory. `about(store, name, now)` shows everything about one entity.
 
 ## Setup
 
@@ -94,28 +84,74 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Neo4j: in **Neo4j Desktop**, create a local instance (Neo4j 5), set its password, and start it. Put that password in
-`NEO4J_PASSWORD` in `memo/config.py`. Browse the graph at http://localhost:7474.
+1. **Neo4j:** in Neo4j Desktop, create a local instance (Neo4j 5 or newer) and start it.
+2. **Secrets** go in `.env` in the project root (it is in `.gitignore`):
+   ```
+   NEO4J_PASSWORD=your-local-neo4j-password
+   GROQ_API_KEY=gsk_...
+   ```
+   More Groq keys can be added as more lines starting with `GROQ` (used in turn when one hits its limit; note that
+   Groq limits are per organisation, not per key).
+3. Check: `python check_setup.py`
 
-```bash
-ollama serve              # in another terminal, if not already running
-python check_setup.py
-python -m pytest          # tests
-python -m memo.decay      # print the forgetting table
-```
+All other settings are variables in `memo/config.py` (`LLM_PROVIDER = "ollama"` uses a local model instead).
+Scripts take no command-line arguments.
 
-All settings live in `memo/config.py`; scripts take no command-line arguments.
+## Run
+
+| Command | What it does | Needs |
+|---|---|---|
+| `python main.py` | full demo: a 4-month conversation read by the LLM, fading, summaries, recall | Neo4j + LLM |
+| `python demo_timeline.py` | the forgetting curve on hand-made events, day by day | Neo4j |
+| `python try_extract.py` | 22 test sentences through the LLM, to check what it extracts | Neo4j + LLM |
+| `python -m memo.decay` | print the forgetting table | nothing |
+| `python -m pytest` | all tests | Neo4j + Groq key (those tests skip otherwise) |
+
+Browse the graph at http://localhost:7474 with `MATCH (n {graph_id: 'demo'}) RETURN n`.
+
+LLM answers are cached in `cache/llm/` (keyed by model + prompt), so re-runs are free. Tests use the real API,
+never simulated answers. The Groq free tier allows about 200,000 tokens a day for `gpt-oss-120b`.
+
+## Files
+
+| File | Role |
+|---|---|
+| `memo/config.py` | every setting; reads secrets from `.env` |
+| `memo/decay.py` | forgetting curve (`Strength`: retention, revive, forget date) |
+| `memo/store.py` | the Neo4j graph: entities, relations, attributes, events, summaries |
+| `memo/clock.py` | simulated clock |
+| `memo/llm.py` | Groq and Ollama clients with a disk cache |
+| `memo/extract.py` | messages -> graph updates (prompt, schema, checks) |
+| `memo/consolidate.py` | faded events -> summaries, then delete |
+| `memo/recall.py` | question -> plain text for an LLM |
+
+## Phases
+
+| # | Phase | Main files |
+|---|---|---|
+| 0 | Setup | `memo/config.py`, `check_setup.py` |
+| 1 | Forgetting math | `memo/decay.py` |
+| 2 | Graph in Neo4j | `memo/store.py` |
+| 3 | Events + clock | `memo/store.py`, `memo/clock.py`, `demo_timeline.py` |
+| 4 | LLM reads free text | `memo/llm.py`, `memo/extract.py` |
+| 5 | Summarize then delete | `memo/consolidate.py` |
+| 6 | Recall | `memo/recall.py` |
+| 7 | Full demo + docs | `main.py`, this README |
+| 8 | Benchmarks (Memora first; later LoCoMo, LongMemEval, REALTALK) | `memo/bench/` |
+
+Built in for benchmarks: every node has a `graph_id` (one per conversation), the clock follows real message dates,
+and forgetting can be switched off (`FORGETTING_ENABLED = False`) to measure what it costs.
 
 ## Related work
 
 - **Generative Agents**, Park et al. 2023 ([arXiv 2304.03442](https://arxiv.org/abs/2304.03442)): ranks memories
-  by recency, importance and relevance.
+  by recency, importance and relevance; importance scored 1-10 by an LLM.
 - **MemoryBank**, Zhong et al., AAAI 2024 ([arXiv 2305.10250](https://arxiv.org/abs/2305.10250)): Ebbinghaus
-  forgetting curve for LLM memory.
+  forgetting curve `R = e^(-t/S)` for LLM memory, with recall resetting the clock.
 - **Zep / Graphiti**, Rasmussen et al. 2025 ([arXiv 2501.13956](https://arxiv.org/abs/2501.13956)): knowledge graph
   where facts have time ranges.
 - **Mem0**, Chhikara et al. 2025 ([arXiv 2504.19413](https://arxiv.org/abs/2504.19413)): memory layer with a graph
   variant (Mem0g).
 - **A-MEM**, Xu et al., NeurIPS 2025 ([arXiv 2502.12110](https://arxiv.org/abs/2502.12110)): linked memory notes.
 - **Memora**, ACL 2026 ([arXiv 2604.20006](https://arxiv.org/abs/2604.20006)): benchmark that scores both
-  remembering and forgetting (planned for Phase 8).
+  remembering and forgetting (Phase 8).

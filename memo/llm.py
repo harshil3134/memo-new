@@ -28,6 +28,11 @@ class LLMError(RuntimeError):
     """The model could not be reached or did not return a JSON object."""
 
 
+class LLMInvalidOutput(LLMError):
+    """The model answered, but its answer did not fit the JSON schema (Groq: "Failed to validate JSON").
+    It happens now and then with long answers; asking again, or with less input, usually works."""
+
+
 class CachedLLM:
     """Shared part: the disk cache and JSON checking. Subclasses only implement _call()."""
 
@@ -144,6 +149,12 @@ class GroqLLM(CachedLLM):
                     raise LLMError(f"Groq rate limit on every key, try again in {wait / 60:.0f} min "
                                    f"(HTTP 429): {message}")
                 raise LLMError(f"Groq returned HTTP {resp.status_code} for key {key_no}: {message}")
+            # The model's answer did not fit the schema: ask once more, then give up (the caller may split the input).
+            if resp.status_code == 400 and "validate json" in message.lower():
+                if attempt < 1:
+                    attempt += 1
+                    continue
+                raise LLMInvalidOutput(f"Groq: the model's answer did not fit the schema twice: {message}")
             # A short rate limit or a server error: wait a little and try the same key again.
             if (resp.status_code == 429 or resp.status_code >= 500) and attempt < config.LLM_MAX_RETRIES:
                 time.sleep(wait)
