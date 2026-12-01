@@ -30,8 +30,8 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 - **No CLI args.** All settings are variables in `memo/config.py`. Scripts run as `python file.py`.
 - Branch `main`. No AI attribution in commit messages.
 - `CLAUDE.md` is local only (gitignored).
-- Tests: `python -m pytest`. Neo4j tests **skip** cleanly if Neo4j is down, but **ask the user to turn Neo4j on
-  and wait for confirmation before running anything that uses it**. Database-free tests:
+- Tests: `python -m pytest`. Neo4j tests **skip** cleanly if Neo4j is down. **Check Neo4j yourself first
+  (`python check_setup.py`); only if it is not reachable, ask the user to start it.** Database-free tests:
   `python -m pytest tests/test_decay.py tests/test_clock.py tests/test_llm.py tests/test_extract.py -k "not real"`.
 - **LLM tests use the REAL API with the user's key. Never simulated / fake LLM responses** (user's rule, 2026-11-30).
   Replaying cached real answers from `cache/llm/` is fine.
@@ -58,8 +58,8 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 | 4 | LLM reads free text | **reworked**, 119 tests pass (incl. real Groq), try_extract checked, waiting for review |
 | 5 | Summarize then delete | **written**, 10/11 tests pass; the "me" test waits for Groq's daily limit |
 | 6 | Recall | **written**, 21 tests pass, waiting for review |
-| 7 | Full demo + docs | **done** (main.py runs end to end; revival step waits for Groq daily limit) |
-| 8 | Benchmarks (Memora first) | **committed** (f153417); real-model tests + smoke run wait for Groq daily limit |
+| 7 | Full demo + docs | **done**; main.py shows every goal incl. revival (package lasts to day 35, pen fades day 14) |
+| 8 | Benchmarks (Memora first) | **done**: ended facts + adapter; smoke run passes. Full run needs more Groq tokens |
 
 Also run `ollama serve` before Phase 4 and later.
 
@@ -305,6 +305,11 @@ Files:
     On a rate limit the run stops (`BenchmarkStopped`); re-running continues from the cache.
   - Settings: `MEMORA_PERIOD`, `MEMORA_PERSONAS`, `MEMORA_MAX_SESSIONS`, `MEMORA_QUESTION_LIMIT`,
     `MEMORA_FORGETTING_MODES` in config.
+  - **Verified (2026-11-30):** all 189 tests pass with the real Groq model and Neo4j, including ending facts,
+    batching, consolidation for "me" and a small Memora run (3 sessions, 1 question).
+  - Rate limits: a **per-minute** limit (8,000 tokens/min on the free tier) is now waited out
+    (`config.LLM_MAX_WAIT_PER_MINUTE = 65`); only the daily limit switches key or stops. Running all tests back to
+    back used to fail on it.
   - **Cost:** one weekly persona = 1,220 user turns (~120 read calls) + ~15 answers + ~100 judge calls: more than
     one day of the Groq free tier. A full weekly run (10 personas x 2 modes) needs the paid Dev Tier (estimated a
     few dollars) or several days. Matching Table 3 needs the paper's 3 judges via OpenRouter (paid; user's call).

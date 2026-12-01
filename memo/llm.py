@@ -136,9 +136,13 @@ class GroqLLM(CachedLLM):
             message = _error_message(resp)
             # This key can't be used now (daily limit / wrong key / restricted account): try the next key.
             wait = _retry_after(resp, default=2 ** attempt)
+            # A per-minute limit clears within a minute: wait for it. Only a long wait (the daily limit) makes the
+            # key unusable for now.
+            per_minute = resp.status_code == 429 and "per minute" in message.lower()
+            max_wait = config.LLM_MAX_WAIT_PER_MINUTE if per_minute else config.LLM_MAX_WAIT
             key_unusable = (resp.status_code in (401, 403)
                             or (resp.status_code == 400 and "restricted" in message)
-                            or (resp.status_code == 429 and wait > config.LLM_MAX_WAIT))
+                            or (resp.status_code == 429 and wait > max_wait))
             if key_unusable:
                 if self._next_key():
                     attempt = 0

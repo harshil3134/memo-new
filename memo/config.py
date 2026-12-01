@@ -118,6 +118,7 @@ LLM_SEED = 42
 LLM_TIMEOUT = 300       # seconds per call
 LLM_MAX_RETRIES = 4     # retries when the API says "too many requests" (HTTP 429) or has a server error
 LLM_MAX_WAIT = 30       # seconds; if the API asks us to wait longer (e.g. the daily token limit), stop with an error
+LLM_MAX_WAIT_PER_MINUTE = 65  # seconds; a per-minute limit (Groq free tier: 8,000 tokens/min) is always waited out
 LLM_CACHE_ENABLED = True  # same provider + model + prompt -> answer read from disk, no API call
 LLM_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "llm"
 

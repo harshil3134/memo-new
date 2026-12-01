@@ -291,7 +291,8 @@ def test_real_roles_in_one_organisation(store, groq_llm):
 def test_real_promotion_keeps_the_old_role_in_history(store, groq_llm):
     store.add_relation("Jay", "works_at", "Infosys", day(0), role="project manager")
     r = process_message(store, "Jay got promoted to director at Infosys!", day(90), groq_llm)
-    assert ("works_at", "replaced") in [(rel["type"], status) for rel, status in r.relation_results]
+    assert r.error is None, r.error
+    # The old role is closed either by the new role replacing it or by the model also ending it: both keep history.
     history = [(h["role"].lower(), h["current"]) for h in store.fact_history("Jay", "works_at")]
     assert history == [("project manager", False), ("director", True)]
 
@@ -332,7 +333,8 @@ def test_real_unnamed_band_is_named_after_its_owner(store, groq_llm):
 def test_real_role_is_a_title_not_a_verb(store, groq_llm):
     store.add_relation("Riya", "member_of", "my band", day(0), subject_kind="person")
     store.add_relation("me", "member_of", "my band", day(0))
-    process_message(store, "Kishan also plays in the band with Riya and me now.", day(1), groq_llm)
+    r = process_message(store, "Kishan also plays in the band with Riya and me now.", day(1), groq_llm)
+    assert r.error is None, r.error
     kishan = [x for x in store.relations() if x["subject"] == "Kishan" and x["object"] == "my band"]
     assert kishan, "Kishan should be linked to the existing band"
     assert (kishan[0]["role"] or "").lower() not in {"plays", "play", "playing", "member"}
