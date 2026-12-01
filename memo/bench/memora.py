@@ -162,7 +162,7 @@ def ingest(store: MemoryStore, sessions: list[dict], llm, log=print, on_day=None
 def answer_question(store: MemoryStore, question: dict, llm) -> tuple[str, str]:
     """(answer, memory text) for one question, at the end of its question date."""
     now = question["date"] + timedelta(hours=23, minutes=59)
-    memory = recall(store, question["question"], now)
+    memory = recall(store, question["question"], now, k=config.MEMORA_RECALL_K)
     if memory == NOTHING:
         return NO_MEMORY_ANSWER, memory
     user = (f"User's Question: {question['question']}\n\nUser's Relevant Memories:\n{memory}\n\n"

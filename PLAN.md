@@ -310,6 +310,16 @@ Files:
   - Rate limits: a **per-minute** limit (8,000 tokens/min on the free tier) is now waited out
     (`config.LLM_MAX_WAIT_PER_MINUTE = 65`); only the daily limit switches key or stops. Running all tests back to
     back used to fail on it.
+  - **First real run (2026-11-30, weekly academic_researcher, forgetting on):** all 7 days read (1,220 turns,
+    84 calls, 406k tokens, 0 errors), stopped on the daily limit after question 1 (FAMA 12). Diagnosis from the
+    graph: forgetting worked (the deleted to-do was closed), but casual tasks ("I need to plan the field work
+    schedule") were never stored as to-dos, and document edits ("revert the budget", "remove X from the
+    stakeholders") became events instead of facts. Only 36 attributes and 4 relations from 1,220 turns.
+  - **Fixes:** prompt rules for TASKS (casual "I need to ..." -> me todo) and DOCUMENTS (one entity per proposal /
+    email / meeting named by its title, list fields such as deliverable, stakeholder, attendee are multi-valued);
+    the most recently updated documents (`store.entities_with_attributes`, `MAX_RECENT_DOCUMENTS`) are shown as
+    KNOWN ENTITIES and may be updated without their name in the message; `MEMORA_RECALL_K = 100` so totals
+    ("coffee spending this week") see every event. The prompt changed, so the run must re-read everything.
   - **Cost:** one weekly persona = 1,220 user turns (~120 read calls) + ~15 answers + ~100 judge calls: more than
     one day of the Groq free tier. A full weekly run (10 personas x 2 modes) needs the paid Dev Tier (estimated a
     few dollars) or several days. Matching Table 3 needs the paper's 3 judges via OpenRouter (paid; user's call).

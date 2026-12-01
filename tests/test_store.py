@@ -230,3 +230,11 @@ def test_end_relation_closes_the_link(store):
     assert store.end_relation("me", "friend_of", "Kishan", day(31)) == 1   # symmetric: either direction
     assert store.relations() == []
     assert [(h["role"], h["valid_to"]) for h in store.fact_history("Kishan", "works_at")] == [("CTO", day(30))]
+
+
+def test_entities_with_attributes_most_recent_first(store):
+    store.set_attribute("Old Project", "budget", "$1", day(0))
+    store.set_attribute("New Project", "budget", "$2", day(5))
+    store.set_attribute("me", "likes", "jazz", day(9))  # the user is left out
+    assert [e["name"] for e in store.entities_with_attributes()] == ["New Project", "Old Project"]
+    assert len(store.entities_with_attributes(limit=1)) == 1

@@ -301,6 +301,17 @@ class MemoryStore:
             RETURN count(r) AS n""", s=make_key(subject), o=make_key(obj), t=t, now=now)
         return rows[0]["n"]
 
+    def entities_with_attributes(self, limit: int = 10) -> list[dict]:
+        """Entities other than the user that have current attributes (documents, projects, people with details),
+        most recently updated first: {name, key, kind}."""
+        rows = self._run("""
+            MATCH (e:Entity {graph_id: $graph_id})-[:HAS_ATTR]->(a:Attribute {current: true})
+            WHERE e.kind <> 'self'
+            WITH e, max(a.valid_from) AS updated
+            RETURN e.name AS name, e.key AS key, e.kind AS kind ORDER BY updated DESC, e.key LIMIT $limit""",
+            limit=limit)
+        return [dict(r) for r in rows]
+
     def attributes(self, name: str) -> list[dict]:
         """Current attributes of `name`: {key, value, valid_from}, sorted by key."""
         rows = self._run("""

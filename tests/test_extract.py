@@ -185,6 +185,14 @@ def test_ended_facts_are_cleaned_and_grounded():
     assert len(ex.dropped) == 3
 
 
+def test_attribute_of_a_known_document_is_kept_without_its_name_in_the_message():
+    message = "Actually, let's update the budget again from $850,000 to $1,200,000."
+    raw = answer(attributes=[{"entity": "Energy Forecasting Project", "key": "budget", "value": "$1,200,000"},
+                             {"entity": "Unknown Project", "key": "budget", "value": "$1,200,000"}])
+    ex = clean_output(raw, {}, message=message, known_keys={"energy forecasting project"})
+    assert ex.attributes == [{"entity": "Energy Forecasting Project", "key": "budget", "value": "$1,200,000"}]
+
+
 def test_prompt_shows_known_facts():
     prompt = build_user_prompt("hi", [], [], facts=["me likes: Paris", "me todo: book flights"])
     assert "KNOWN FACTS:\nme likes: Paris\nme todo: book flights" in prompt
@@ -416,6 +424,28 @@ def test_real_changed_preference_ends_old_and_adds_new(store, groq_llm):
     attrs = {(a["key"], a["value"].lower()) for a in store.attributes("me")}
     assert not any(k == "dislikes" for k, _ in attrs)
     assert any(k == "likes" and "social dynamics" in v for k, v in attrs)
+
+
+# --- Memora-style tasks and documents (real model) ---
+
+def test_real_casual_task_becomes_a_todo(store, groq_llm):
+    r = process_message(store, "Yes, and speaking of different, I need to plan the field work schedule.", day(0),
+                        groq_llm)
+    assert r.error is None, r.error
+    todos = [a["value"].lower() for a in store.attributes("me") if a["key"] == "todo"]
+    assert any("field work" in t for t in todos)
+
+
+def test_real_document_update_without_its_title(store, groq_llm):
+    store.set_attribute("Energy Forecasting Project", "budget", "$850,000", day(0))
+    store.set_attribute("Energy Forecasting Project", "stakeholder", "EPA", day(0))
+    store.set_attribute("Energy Forecasting Project", "stakeholder", "City Council", day(0))
+    r = process_message(store, "Actually, let's update the budget again from $850,000 to $1,200,000. And please "
+                               "remove the EPA from the stakeholders.", day(1), groq_llm)
+    assert r.error is None, r.error
+    attrs = {(a["key"], a["value"]) for a in store.attributes("Energy Forecasting Project")}
+    assert any(k == "budget" and "1,200,000" in v for k, v in attrs)
+    assert ("stakeholder", "City Council") in attrs and ("stakeholder", "EPA") not in attrs
 
 
 def test_real_wrong_key_changes_nothing(store, tmp_path):

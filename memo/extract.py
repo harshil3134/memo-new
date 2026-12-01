@@ -104,6 +104,17 @@ from what the USER says, never from what the assistant said.
    "Sam's birthday is 3 May" -> Sam birthday "3 May". "My mom is a teacher" -> mom job "teacher".
    "Lisa plays the violin" -> Lisa hobby "violin". "I'm allergic to nuts" -> me allergy "nuts".
    "Max loves cricket" -> Max likes "cricket". value is short and uses the message's words.
+   TASKS: anything the user says they need to do, plan to do or must remember ("I need to plan the field work
+   schedule", "I still have to review journal submissions") is me todo, in short imperative form ("Plan field
+   work schedule"). When they say it is done, finished or no longer needed: ended_attributes me todo (and an
+   event if something happened).
+   DOCUMENTS: a project proposal, email, meeting, report or plan the user works on is ONE entity (kind thing)
+   named by its title, with attributes for its fields: title, description, purpose, budget, timeline, status,
+   and list fields that hold several values: objective, deliverable, stakeholder, key_point, attendee,
+   agenda_item, milestone, risk, requirement, action_item. "Update the budget from $800,000 to $850,000"
+   -> budget "$850,000" (the new value replaces the old). "Remove the EPA from the stakeholders" ->
+   ended_attributes stakeholder "EPA". Use the exact title from KNOWN ENTITIES even when the message only says
+   "the proposal" or "the meeting".
    "Lisa got the flu and I'm worried" -> no attributes (temporary), only the event.
 
 4. new_events: things that HAPPENED. text is one short past-tense sentence from the user's point of view,
@@ -158,7 +169,10 @@ EXAMPLES
 "Add 'book flights' to my to-do list." -> attributes: me todo "book flights".
 "I no longer need to track 'book flights', it's done." (KNOWN FACTS has me todo: book flights)
   -> ended_attributes: me todo "book flights". new_events: "I booked the flights", importance 2.
-"I'm not keen on Paris anymore." (KNOWN FACTS has me likes: Paris) -> ended_attributes: me likes "Paris"."""
+"I'm not keen on Paris anymore." (KNOWN FACTS has me likes: Paris) -> ended_attributes: me likes "Paris".
+"I need to book the venue for the workshop." -> attributes: me todo "Book the venue for the workshop".
+"Please add 'Annual report' to the deliverables." (KNOWN ENTITIES has Solar Grid Pilot (thing))
+  -> attributes: Solar Grid Pilot deliverable "Annual report"."""
 
 
 @dataclass
@@ -326,12 +340,16 @@ def overlap(a: str, b: str) -> float:
     return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
 
 
-def clean_output(raw: dict, candidates: dict[str, str], message: str | None = None) -> Extraction:
+def clean_output(raw: dict, candidates: dict[str, str], message: str | None = None,
+                 known_keys: set[str] | None = None) -> Extraction:
     """Turn whatever the LLM returned into something safe to apply. Never raises on bad content.
 
     candidates: {event id: event text} of the events the LLM was shown.
     message: the user's message. When given, names that are not written in it are dropped (grounding).
+    known_keys: entities shown to the LLM as KNOWN ENTITIES. An attribute (or ended attribute) of one of them is
+        kept even if the message does not repeat the name ("update the budget" for a known project).
     """
+    known_keys = known_keys or set()
     out = Extraction()
     if not isinstance(raw, dict):
         out.dropped.append(f"answer is not a JSON object: {raw!r}")
@@ -399,7 +417,7 @@ def clean_output(raw: dict, candidates: dict[str, str], message: str | None = No
         if entity is None or not isinstance(key, str) or not key.strip() or not value:
             out.dropped.append(f"incomplete attribute: {item!r}")
             continue
-        if not in_message(entity, message):
+        if not (in_message(entity, message) or make_key(entity) in known_keys):
             out.dropped.append(f"attribute of someone not in the message: {item!r}")
             continue
         if not value_in_message(value, message):
@@ -474,7 +492,8 @@ def clean_output(raw: dict, candidates: dict[str, str], message: str | None = No
         value = " ".join(value.split()) if isinstance(value, str) else ""
         if entity is None or not isinstance(key, str) or not key.strip() or not value:
             out.dropped.append(f"incomplete ended attribute: {item!r}")
-        elif not (in_message(entity, message) and value_in_message(value, message)):
+        elif not ((in_message(entity, message) or make_key(entity) in known_keys)
+                  and value_in_message(value, message)):
             out.dropped.append(f"ended attribute not in the message: {item!r}")
         else:
             out.ended_attributes.append({"entity": entity, "key": make_type(key), "value": value})
@@ -505,6 +524,11 @@ def process_messages(store: MemoryStore, messages: list[tuple[datetime, str]], l
 def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> list[MessageResult]:
     all_entities = store.entities()
     known = find_known_entities(" \n ".join(text for _, text in batch), all_entities)
+    # Documents being worked on, even if this batch does not repeat their names ("update the budget").
+    for doc in store.entities_with_attributes(config.MAX_RECENT_DOCUMENTS):
+        if doc["key"] not in {e["key"] for e in known}:
+            known.append(doc)
+    known_keys = {e["key"] for e in known}
     candidates = candidate_events(store, known)
     candidate_ids = [ev["id"] for ev in candidates]
     results = [MessageResult(known_names=[e["name"] for e in find_known_entities(text, all_entities)],
@@ -533,7 +557,7 @@ def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -
     known_texts = {ev["id"]: ev["text"] for ev in candidates}  # grows with events added in this batch
     for i, ((now, text), result) in enumerate(zip(batch, results), start=1):
         context = " \n ".join(t for _, t in batch[:i])  # this message and the earlier ones (for "he"/"she")
-        ex = clean_output(entries.get(i, {}), known_texts, message=context)
+        ex = clean_output(entries.get(i, {}), known_texts, message=context, known_keys=known_keys)
         if i not in entries:
             ex.dropped.append(f"the model returned no entry for message {i}")
         result.extraction = ex

@@ -95,7 +95,13 @@ TEMPORARY_ATTRIBUTE_KEYS = {"emotion", "emotions", "mood", "feeling", "feelings"
                             "status", "condition", "current_condition"}
 # Keys that can hold several values at once. Every other key has one current value: a new one closes the old.
 MULTI_VALUED_ATTRIBUTES = {"hobby", "likes", "dislikes", "allergy", "language", "nickname", "personality",
-                           "todo", "goal"}
+                           "todo", "goal",
+                           # list fields of documents (project proposals, emails, meeting notes...)
+                           "objective", "deliverable", "stakeholder", "key_point", "attendee", "agenda_item",
+                           "milestone", "risk", "requirement", "action_item"}
+# Documents the user keeps working on (entities with attributes) shown to the LLM even when a message does not
+# repeat their name ("update the budget to $1.2M"), most recently updated first.
+MAX_RECENT_DOCUMENTS = 8
 MAX_KNOWN_FACTS = 60  # current facts shown to the LLM so it can end or update the exact stored fact (Phase 8)
 
 # --- Summaries of faded events (Phase 5, memo/consolidate.py) ---
@@ -164,4 +170,5 @@ MEMORA_ASSISTANT_CONTEXT_CHARS = 300     # how much of the assistant's previous 
 # Messages per LLM call while replaying Memora (BATCH_SIZE stays for the demo/tests). 20 halves the instructions
 # overhead and still fits Groq's free-tier 8,000 tokens/minute; a batch that does not fit is split automatically.
 MEMORA_BATCH_SIZE = 20
+MEMORA_RECALL_K = 100  # memories per answer; "total spending this week" needs every small event, not the top 10
 
