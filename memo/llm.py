@@ -44,6 +44,7 @@ class CachedLLM:
         self.use_cache = config.LLM_CACHE_ENABLED if use_cache is None else use_cache
         self.calls = 0       # real API / model calls
         self.cache_hits = 0
+        self.tokens = 0      # tokens used by real calls (prompt + answer), when the API reports it
 
     def _options(self) -> dict:
         """Settings that change the answer (part of the cache key)."""
@@ -128,7 +129,9 @@ class GroqLLM(CachedLLM):
                 raise LLMError(f"Groq call failed ({type(e).__name__}: {e})") from e
             if resp.status_code == 200:
                 try:
-                    return resp.json()["choices"][0]["message"]["content"]
+                    data = resp.json()
+                    self.tokens += data.get("usage", {}).get("total_tokens", 0)
+                    return data["choices"][0]["message"]["content"]
                 except (ValueError, KeyError, IndexError) as e:
                     raise LLMError(f"unexpected Groq response: {resp.text[:300]}") from e
 
@@ -153,6 +156,9 @@ class GroqLLM(CachedLLM):
                     raise LLMError(f"Groq rate limit on every key, try again in {wait / 60:.0f} min "
                                    f"(HTTP 429): {message}")
                 raise LLMError(f"Groq returned HTTP {resp.status_code} for key {key_no}: {message}")
+            # The request is bigger than the per-minute cap: retrying can't help, but a smaller input can.
+            if resp.status_code == 413:
+                raise LLMInvalidOutput(f"Groq: request too large for the per-minute limit (HTTP 413): {message}")
             # The model's answer did not fit the schema: ask once more, then give up (the caller may split the input).
             if resp.status_code == 400 and "validate json" in message.lower():
                 if attempt < 1:

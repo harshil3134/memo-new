@@ -132,14 +132,15 @@ def _stop_if_rate_limited(errors: list[str]) -> None:
             raise BenchmarkStopped(e)
 
 
-def ingest(store: MemoryStore, sessions: list[dict], llm, log=print) -> dict:
-    """Replay the sessions day by day: read the day's user turns, then the night's consolidation."""
+def ingest(store: MemoryStore, sessions: list[dict], llm, log=print, on_day=None) -> dict:
+    """Replay the sessions day by day: read the day's user turns, then the night's consolidation.
+    on_day(stats) is called after every day (used to write the progress file)."""
     by_day = defaultdict(list)
     for session in sessions:
         by_day[session["date"]] += session_messages(session)
     stats = {"days": 0, "messages": 0, "message_errors": 0, "summaries": 0, "deleted_events": 0}
     for day, messages in sorted(by_day.items()):
-        results = process_messages(store, messages, llm)
+        results = process_messages(store, messages, llm, batch_size=config.MEMORA_BATCH_SIZE)
         _stop_if_rate_limited([r.error for r in results])
         night = datetime.fromisoformat(day) + timedelta(hours=23, minutes=59)
         result = consolidate(store, night, llm)
@@ -149,8 +150,12 @@ def ingest(store: MemoryStore, sessions: list[dict], llm, log=print) -> dict:
         stats["message_errors"] += sum(1 for r in results if r.error)
         stats["summaries"] += len(result.summaries)
         stats["deleted_events"] += len(result.deleted)
+        stats["last_day"] = day
         log(f"  {day}: {len(messages)} user turns, {sum(1 for r in results if r.error)} errors, "
             f"{len(result.deleted)} faded events summarized. Store: {store.stats()}")
+        if on_day:
+            on_day(stats, store.stats())
+    stats["days_total"] = len(by_day)
     return stats
 
 
@@ -174,7 +179,7 @@ def judge(answer: str, eval_question: str, llm) -> dict:
     return {"answer": str(raw.get("answer", "")).lower(), "explanation": raw.get("explanation", "")}
 
 
-def evaluate(store: MemoryStore, questions: list[dict], llm, log=print) -> list[dict]:
+def evaluate(store: MemoryStore, questions: list[dict], llm, log=print, on_question=None) -> list[dict]:
     from memo.llm import LLMError
     results = []
     for q in questions:
@@ -193,6 +198,8 @@ def evaluate(store: MemoryStore, questions: list[dict], llm, log=print) -> list[
         results.append({"id": q["id"], "task": q["task"], "question": q["question"], "date": f"{q['date']:%Y-%m-%d}",
                         "answer": answer, "memory": memory, "judged": judged, "fama": fama})
         log(f"  [{q['task']}] {q['question']}  FAMA {fama * 100:.0f}")
+        if on_question:
+            on_question(len(results), len(questions))
     return results
 
 
@@ -219,16 +226,36 @@ def run_persona(period: str, persona: str, forgetting: bool, llm, max_sessions: 
     sessions = load_sessions(pdir, max_sessions)
     questions = load_questions(pdir, question_limit)
     graph_id = f"memora_{period}_{persona}_{'forget' if forgetting else 'keep'}"
+    days_total = len({s["date"] for s in sessions})
+    progress_file = Path(config.RESULTS_DIR) / "memora" / f"{graph_id}_progress.json"
+    progress = {"graph_id": graph_id, "status": "reading", "days_total": days_total, "days_done": 0,
+                "questions_total": len(questions), "questions_done": 0}
+
+    def save_progress(**changes):
+        progress.update(changes, llm_calls=llm.calls, llm_cache_hits=llm.cache_hits, llm_tokens=llm.tokens)
+        progress_file.parent.mkdir(parents=True, exist_ok=True)
+        progress_file.write_text(json.dumps(progress, indent=1, default=str))
+
     old_setting = config.FORGETTING_ENABLED
     config.FORGETTING_ENABLED = forgetting
     try:
         with MemoryStore(graph_id) as store:
             store.clear()
             store.add_entity(config.SELF_NAME)
-            log(f"{graph_id}: {len(sessions)} sessions, {len(questions)} questions")
-            ingest_stats = ingest(store, sessions, llm, log)
-            results = evaluate(store, questions, llm, log)
+            log(f"{graph_id}: {len(sessions)} sessions over {days_total} days, {len(questions)} questions. "
+                f"Progress: {progress_file}")
+            save_progress()
+            ingest_stats = ingest(store, sessions, llm, log, on_day=lambda st, store_stats: save_progress(
+                days_done=st["days"], last_day=st["last_day"], user_turns_read=st["messages"],
+                message_errors=st["message_errors"], store=store_stats))
+            save_progress(status="answering and judging")
+            results = evaluate(store, questions, llm, log,
+                               on_question=lambda done, total: save_progress(questions_done=done))
             store_stats = store.stats()
+    except BenchmarkStopped as e:
+        save_progress(status="stopped (rate limit): run again later, the finished part comes from the cache",
+                      stop_reason=str(e)[:300])
+        raise
     finally:
         config.FORGETTING_ENABLED = old_setting
 
@@ -238,11 +265,12 @@ def run_persona(period: str, persona: str, forgetting: bool, llm, max_sessions: 
         "note": "Single judge and our answer model: compare forgetting on vs off, not with the paper's Table 3.",
         "sessions": len(sessions), "max_sessions": max_sessions, "question_limit": question_limit,
         "ingest": ingest_stats, "store": store_stats, "scores": summarize(results), "results": results,
-        "llm_calls": llm.calls, "llm_cache_hits": llm.cache_hits,
+        "llm_calls": llm.calls, "llm_cache_hits": llm.cache_hits, "llm_tokens": llm.tokens,
     }
     # The real clock is only used to name the report file, never for memory logic.
     out = Path(config.RESULTS_DIR) / "memora" / f"{graph_id}_{datetime.now():%Y%m%d_%H%M%S}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=1, default=str, ensure_ascii=False))
     report["file"] = str(out)
+    save_progress(status="done", report=str(out), scores=report["scores"])
     return report

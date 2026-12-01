@@ -161,4 +161,7 @@ MEMORA_MAX_SESSIONS = None   # None = every session; a number = only the first N
 MEMORA_QUESTION_LIMIT = None  # None = every question; a number = only the first N
 MEMORA_FORGETTING_MODES = [True, False]  # run with forgetting on and off, each in its own graph
 MEMORA_ASSISTANT_CONTEXT_CHARS = 300     # how much of the assistant's previous turn is shown with a user turn
+# Messages per LLM call while replaying Memora (BATCH_SIZE stays for the demo/tests). 20 halves the instructions
+# overhead and still fits Groq's free-tier 8,000 tokens/minute; a batch that does not fit is split automatically.
+MEMORA_BATCH_SIZE = 20
 
