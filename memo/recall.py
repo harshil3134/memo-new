@@ -23,7 +23,7 @@ something does not change what is remembered.
 import re
 from datetime import datetime
 
-from memo import config
+from memo import config, tracing
 from memo.extract import content_words, find_known_entities, name_parts
 from memo.store import MemoryStore, make_key
 
@@ -90,8 +90,17 @@ def rank_events(events: list[dict], now: datetime, focus_keys: set[str], questio
 # --- recall ---
 
 def recall(store: MemoryStore, question: str, now: datetime, k: int | None = None) -> str:
-    """Plain text with the facts and memories relevant to `question` at time `now`. Changes nothing."""
+    """Plain text with the facts and memories relevant to `question` at time `now`. Changes nothing.
+    Traced as recall-memories (a retriever step)."""
     k = config.RECALL_K if k is None else k
+    with tracing.observe("recall-memories", as_type="retriever", input=question,
+                         metadata={"k": k, "now": f"{now:%Y-%m-%d %H:%M}", "graph_id": store.graph_id}) as span:
+        text, info = _recall(store, question, now, k)
+        span.update(output=text, metadata=info)
+        return text
+
+
+def _recall(store: MemoryStore, question: str, now: datetime, k: int) -> tuple[str, dict]:
     focus = focus_entities(store, question)
     focus_keys = {e["key"] for e in focus}
 
@@ -125,11 +134,14 @@ def recall(store: MemoryStore, question: str, now: datetime, k: int | None = Non
                 ("Memories (most relevant first)", [describe_event(ev, now) for ev in top]),
                 ("Older memories (summaries of faded events)", summaries)]
     body = [f"{title}:\n" + "\n".join(f"- {line}" for line in lines) for title, lines in sections if lines]
+    info = {"focus": [e["name"] for e in focus], "scope": len(scope), "live_events_in_scope": len(events),
+            "memories_returned": len(top), "facts": len(current), "past_facts": len(past),
+            "details": len(attributes), "summaries": len(summaries)}
     if not body:
-        return NOTHING
+        return NOTHING, info
     header = (f"Memory for the question: {question}\nToday: {now:%Y-%m-%d}. "
               f'In memories, "I", "me" and "my" mean the user.')
-    return header + "\n\n" + "\n\n".join(body)
+    return header + "\n\n" + "\n\n".join(body), info
 
 
 def about(store: MemoryStore, name: str, now: datetime) -> str:

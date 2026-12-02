@@ -11,7 +11,8 @@
 - Answers are cached on disk (config.LLM_CACHE_DIR), keyed by a hash of provider + model + prompt + schema +
   options. Re-running a demo or benchmark costs nothing, and changing the prompt automatically misses the cache.
 
-Anything with the same `chat_json` method can be used instead (tests use a fake that returns fixed JSON).
+`name` says what the call is for (extract-memories, generate-reply, judge-answer, ...): every call, also one
+replayed from the cache, is traced as a Langfuse generation under that name (memo/tracing.py).
 """
 
 import hashlib
@@ -21,11 +22,15 @@ from pathlib import Path
 
 import requests
 
-from memo import config
+from memo import config, tracing
 
 
 class LLMError(RuntimeError):
     """The model could not be reached or did not return a JSON object."""
+
+
+class LLMRateLimited(LLMError):
+    """Every key is at a long rate limit (e.g. the daily token limit) for this model."""
 
 
 class LLMInvalidOutput(LLMError):
@@ -45,13 +50,14 @@ class CachedLLM:
         self.calls = 0       # real API / model calls
         self.cache_hits = 0
         self.tokens = 0      # tokens used by real calls (prompt + answer), when the API reports it
+        self.last_info = {}  # set by _call: {"usage": OpenAI-style usage dict, "reasoning": str, "key": n}
 
     def _options(self) -> dict:
         """Settings that change the answer (part of the cache key)."""
         return {"temperature": config.LLM_TEMPERATURE, "seed": config.LLM_SEED}
 
     def _call(self, system: str, user: str, schema: dict) -> str:
-        """Ask the model once and return its raw text answer."""
+        """Ask the model once and return its raw text answer. Also sets self.last_info (usage, reasoning)."""
         raise NotImplementedError
 
     def _cache_path(self, system: str, user: str, schema: dict) -> Path:
@@ -59,26 +65,52 @@ class CachedLLM:
                                "schema": schema, "options": self._options()}, sort_keys=True, ensure_ascii=False)
         return self.cache_dir / f"{hashlib.sha256(key_data.encode()).hexdigest()}.json"
 
-    def chat_json(self, system: str, user: str, schema: dict) -> dict:
+    def chat_json(self, system: str, user: str, schema: dict, name: str = "llm-call",
+                  metadata: dict | None = None) -> dict:
+        """Ask for a JSON object shaped like `schema`. `name` and `metadata` label the traced generation."""
         path = self._cache_path(system, user, schema)
-        if self.use_cache and path.exists():
-            self.cache_hits += 1
-            return json.loads(path.read_text())["answer"]
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        params = {**self._options(), "response_format": "json_schema (strict)"}
+        with tracing.observe(name, as_type="generation", model=self.model, input=messages,
+                             model_parameters={k: v for k, v in params.items() if v is not None},
+                             metadata={"provider": self.provider, **(metadata or {})}) as gen:
+            if self.use_cache and path.exists():
+                self.cache_hits += 1
+                cached = json.loads(path.read_text())
+                gen.update(output={"role": "assistant", "content": cached["answer"],
+                                   "reasoning": cached.get("reasoning")},
+                           usage_details={"input": 0, "output": 0},
+                           metadata={"cache_hit": True, "cached_usage": cached.get("usage")})
+                return cached["answer"]
 
-        content = self._call(system, user, schema)
-        self.calls += 1
-        try:
-            answer = json.loads(content)
-        except (json.JSONDecodeError, TypeError) as e:
-            raise LLMError(f"model did not return valid JSON: {str(content)[:200]!r}") from e
-        if not isinstance(answer, dict):
-            raise LLMError(f"model returned {type(answer).__name__}, expected a JSON object")
+            self.last_info = {}
+            try:
+                content = self._call(system, user, schema)
+            except LLMError as e:
+                gen.update(level="ERROR", status_message=str(e)[:500], metadata={"cache_hit": False})
+                raise
+            self.calls += 1
+            usage, cost = tracing.usage_and_cost(self.model, self.last_info.get("usage"))
+            reasoning = self.last_info.get("reasoning")
+            gen.update(output={"role": "assistant", "content": content, "reasoning": reasoning},
+                       usage_details=usage, cost_details=cost,
+                       metadata={"cache_hit": False, "api_key_number": self.last_info.get("key")})
+            try:
+                answer = json.loads(content)
+            except (json.JSONDecodeError, TypeError) as e:
+                gen.update(level="ERROR", status_message="model did not return valid JSON")
+                raise LLMError(f"model did not return valid JSON: {str(content)[:200]!r}") from e
+            if not isinstance(answer, dict):
+                gen.update(level="ERROR", status_message=f"model returned {type(answer).__name__}")
+                raise LLMError(f"model returned {type(answer).__name__}, expected a JSON object")
+            gen.update(output={"role": "assistant", "content": answer, "reasoning": reasoning})
 
-        if self.use_cache:  # only good answers are cached
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"provider": self.provider, "model": self.model, "answer": answer},
-                                       ensure_ascii=False, indent=1))
-        return answer
+            if self.use_cache:  # only good answers are cached
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"provider": self.provider, "model": self.model, "answer": answer,
+                                            "usage": self.last_info.get("usage"), "reasoning": reasoning},
+                                           ensure_ascii=False, indent=1))
+            return answer
 
 
 class GroqLLM(CachedLLM):
@@ -130,8 +162,12 @@ class GroqLLM(CachedLLM):
             if resp.status_code == 200:
                 try:
                     data = resp.json()
-                    self.tokens += data.get("usage", {}).get("total_tokens", 0)
-                    return data["choices"][0]["message"]["content"]
+                    usage = data.get("usage", {})
+                    self.tokens += usage.get("total_tokens", 0)
+                    message = data["choices"][0]["message"]
+                    self.last_info = {"usage": {k: v for k, v in usage.items() if not k.endswith("_time")},
+                                      "reasoning": message.get("reasoning"), "key": self.key_index + 1}
+                    return message["content"]
                 except (ValueError, KeyError, IndexError) as e:
                     raise LLMError(f"unexpected Groq response: {resp.text[:300]}") from e
 
@@ -153,7 +189,7 @@ class GroqLLM(CachedLLM):
                 if resp.status_code == 401:
                     raise LLMError(f"Groq rejected API key {key_no} (HTTP 401). Check the keys in {config.ENV_FILE}.")
                 if resp.status_code == 429:
-                    raise LLMError(f"Groq rate limit on every key, try again in {wait / 60:.0f} min "
+                    raise LLMRateLimited(f"Groq rate limit on every key, try again in {wait / 60:.0f} min "
                                    f"(HTTP 429): {message}")
                 raise LLMError(f"Groq returned HTTP {resp.status_code} for key {key_no}: {message}")
             # The request is bigger than the per-minute cap: retrying can't help, but a smaller input can.
@@ -211,9 +247,50 @@ class OllamaLLM(CachedLLM):
         try:
             resp = requests.post(f"{config.OLLAMA_URL}/api/chat", json=body, timeout=config.LLM_TIMEOUT)
             resp.raise_for_status()
-            return resp.json()["message"]["content"]
+            data = resp.json()
+            prompt, completion = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
+            self.tokens += prompt + completion
+            self.last_info = {"usage": {"prompt_tokens": prompt, "completion_tokens": completion},
+                              "reasoning": data["message"].get("thinking")}
+            return data["message"]["content"]
         except (requests.RequestException, KeyError, ValueError) as e:
             raise LLMError(f"Ollama call failed ({type(e).__name__}: {e}). Is `ollama serve` running?") from e
+
+
+class FallbackLLM:
+    """Use `primary`; when every key of it is rate limited (daily limit), use `backup` instead and skip the
+    primary for config.LLM_FALLBACK_PAUSE seconds. Groq limits are per model, so a smaller model usually still
+    has tokens. Each model keeps its own cache. `last_model` says which one answered the last call."""
+
+    def __init__(self, primary: CachedLLM, backup: CachedLLM):
+        self.primary, self.backup = primary, backup
+        self.model = primary.model
+        self.last_model = primary.model
+        self.skip_primary_until = 0.0
+
+    def chat_json(self, system: str, user: str, schema: dict, name: str = "llm-call",
+                  metadata: dict | None = None) -> dict:
+        if time.time() >= self.skip_primary_until:
+            if self.skip_primary_until and hasattr(self.primary, "key_index"):
+                self.primary.key_index = 0  # back from the backup: the first keys' limits may have reset
+                self.skip_primary_until = 0.0
+            try:
+                answer = self.primary.chat_json(system, user, schema, name, metadata)
+                self.last_model = self.primary.model
+                return answer
+            except LLMRateLimited:
+                self.skip_primary_until = time.time() + config.LLM_FALLBACK_PAUSE
+        answer = self.backup.chat_json(system, user, schema, name, {**(metadata or {}), "fallback": True})
+        self.last_model = self.backup.model
+        return answer
+
+    @property
+    def on_backup(self) -> bool:
+        return time.time() < self.skip_primary_until
+
+    calls = property(lambda self: self.primary.calls + self.backup.calls)
+    cache_hits = property(lambda self: self.primary.cache_hits + self.backup.cache_hits)
+    tokens = property(lambda self: self.primary.tokens + self.backup.tokens)
 
 
 def make_llm(**kwargs) -> CachedLLM:

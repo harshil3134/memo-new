@@ -7,7 +7,7 @@ cache/llm/, so re-runs are instant until the prompt changes.
 
 from datetime import datetime, timedelta
 
-from memo import config
+from memo import config, tracing
 from memo.extract import process_messages
 from memo.llm import make_llm
 from memo.store import MemoryStore
@@ -89,4 +89,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        tracing.flush()  # send the last traces to Langfuse

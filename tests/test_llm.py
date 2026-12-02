@@ -72,3 +72,26 @@ def test_make_llm_follows_config(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
     with pytest.raises(ValueError):
         make_llm()
+
+
+# --- FallbackLLM (chat app): real API calls only ---
+
+def test_fallback_answers_and_says_which_model(groq_llm):
+    from memo.llm import FallbackLLM, GroqLLM
+    llm = FallbackLLM(groq_llm, GroqLLM(model=config.GROQ_FALLBACK_MODEL))
+    answer = llm.chat_json("Answer in JSON.", "What is 2 + 3? Give the number as a word.",
+                           {"type": "object", "properties": {"answer": {"type": "string"}},
+                            "required": ["answer"], "additionalProperties": False})
+    assert "five" in answer["answer"].lower()
+    assert llm.last_model in (config.GROQ_MODEL, config.GROQ_FALLBACK_MODEL)
+
+
+def test_fallback_does_not_hide_a_wrong_key(groq_llm):
+    """Only a rate limit switches to the backup; a rejected key is a real error."""
+    from memo.llm import FallbackLLM, GroqLLM, LLMError
+    llm = FallbackLLM(GroqLLM(api_key="gsk_not_a_real_key", use_cache=False),
+                      GroqLLM(model=config.GROQ_FALLBACK_MODEL, use_cache=False))
+    with pytest.raises(LLMError, match="401"):
+        llm.chat_json("Answer in JSON.", "Say hi.", {"type": "object", "properties": {"a": {"type": "string"}},
+                                                   "required": ["a"], "additionalProperties": False})
+    assert llm.backup.calls == 0

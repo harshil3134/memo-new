@@ -59,7 +59,11 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 | 5 | Summarize then delete | **written**, 10/11 tests pass; the "me" test waits for Groq's daily limit |
 | 6 | Recall | **written**, 21 tests pass, waiting for review |
 | 7 | Full demo + docs | **done**; main.py shows every goal incl. revival (package lasts to day 35, pen fades day 14) |
-| 8 | Benchmarks (Memora first) | **done**: ended facts + adapter; smoke run passes. Full run needs more Groq tokens |
+| 8 | Benchmarks (Memora first) | **done**: ended facts + adapter; smoke run passes. First full run (weekly academic_researcher, forgetting on): **FAMA 53.9** (presence 0.64, forgetting 0.86) |
+| 9 | Chat app | **written**: `chat_app.py` (Streamlit) + `memo/chat.py` + tests/test_chat.py, waiting for review |
+| 10 | Tracing (Langfuse) | **done, waiting for review**: chat-turn / skip-ahead traces audited in Langfuse; 202 tests pass |
+| 11 | Test-question set + eval runner | planned (user, 2026-12-02): small golden set, score vs tokens per variant |
+| 12 | Token reduction | planned: experiments on the golden set, then Memora |
 
 Also run `ollama serve` before Phase 4 and later.
 
@@ -156,6 +160,49 @@ Files:
 - Known limits of the 7B model: it may flip a direction ("Jay is Kishan's brother" -> Kishan brother_of Jay);
   "the package arrived" became a new event instead of a recall; "we" can produce `me has_pet Ruby`.
   Recall from free text is weak; Phase 6 recall does not depend on it.
+
+### Phase 8 — first full Memora result (2026-12-02)
+weekly / academic_researcher / forgetting on, 1,220 user turns read with 0 errors (~500k tokens), 15 questions:
+FAMA 53.9; Remembering 68.9, Reasoning 33.3, Recommending 59.3. Memory presence 0.64, forgetting absence 0.86.
+Weak spots: (1) weekly totals (food $309.69, coffee $82.77, lunch vs budget, steps vs goal) fail: individual
+purchases / step counts are not stored as separate countable items; (2) removed document fields and a changed
+preference ("tropical") still mentioned; (3) document fields missing (project lead, objectives, attendees);
+(4) liked films/books/places missed. The forgetting-off run was stopped (user, 2026-12-02): over one week nothing
+fades, and it missed the cache (prompts differ per graph), so it would cost another ~500k tokens for the same score.
+
+### Phase 9 — Chat app (`chat_app.py`, `memo/chat.py`, `tests/test_chat.py`)
+`streamlit run chat_app.py`. Graph `chat` (config.CHAT_GRAPH_ID). Each message: forgetting runs (real time
+passes), then process_message (save) -> recall -> LLM answer from the recalled text + last CHAT_CONTEXT_TURNS
+turns. Under each user message "saved" lists entities / relations / details / new memories (with fade date) /
+revived / ended / thrown away (reason); under each reply "recalled" shows the memory text it was written from.
+Right side: graph picture (Graphviz, events coloured grey -> green by retention), memories table with retention
+bars, details, summaries. Sidebar clock: +1 day / week / month (offset kept in cache/chat_state.json with the chat)
+runs consolidate. ~2 LLM calls per message. All logic in memo/chat.py (testable without the UI).
+Fallback: Groq limits are per model, so when every key hits the 120b daily limit the app switches to
+config.GROQ_FALLBACK_MODEL (gpt-oss-20b, own quota) for LLM_FALLBACK_PAUSE (10 min), then tries 120b again
+(llm.FallbackLLM; only LLMRateLimited triggers it, a wrong key is still an error). Sidebar warns when on fallback.
+
+### Phase 10 — Tracing with Langfuse (`memo/tracing.py`, langfuse 5.3.0)
+Langfuse skill from github.com/langfuse/skills installed in ~/.claude/skills/langfuse (user, 2026-12-02); docs
+fetched first (best-practices page, Python SDK v4->v5 notes). Keys in .env (LANGFUSE_PUBLIC_KEY / SECRET_KEY /
+BASE_URL = us.cloud). Design:
+- `CachedLLM.chat_json(system, user, schema, name=..., metadata=...)`: every call is a `generation` with the
+  role-labelled prompt, output {role, content, reasoning}, model_parameters, usage split into non-overlapping
+  buckets (Groq's completion_tokens include reasoning_tokens: output = completion - reasoning) and cost_details
+  from config.LLM_PRICES. Cache hits traced with cache_hit + zero usage + cached_usage (cache files now store
+  usage and reasoning). Errors -> level ERROR. FallbackLLM marks backup calls fallback=true.
+- Names (stable, verb first): extract-memories, summarize-faded-events, generate-reply, answer-question,
+  judge-answer; parents read-message-batch (chain; splits nest), consolidate-memories (chain, only when something
+  faded), recall-memories (retriever, with focus/scope/count metadata).
+- Trace roots: chat-turn (session per chat, state["session_id"]), skip-ahead, ingest-memora-day,
+  answer-memora-question (+ trace scores). Run settings as propagated metadata; environment "development";
+  release = git commit (+changes). Tests: conftest sets TRACING_ENABLED False; tests/test_tracing.py.
+- Seen in the first trace: a 2+3 question used 76 reasoning tokens for a 17-token answer -> reasoning effort is a
+  token-reduction lever (Phase 12).
+- Audited chat traces (2026-12-02): extract-memories = 3,284 input tokens for ONE short message (the instructions),
+  + 250-500 reasoning tokens; generate-reply ~500. A pure question ("Who helped me with the sofa?") still pays a
+  full extraction (3.6k tokens) that saves nothing. Phase 12 candidates: shorter system prompt, prompt caching
+  (keep the prefix identical), lower reasoning effort, skip/cheapen extraction for questions.
 
 ---
 

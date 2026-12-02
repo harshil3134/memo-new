@@ -124,6 +124,7 @@ LLM_SEED = 42
 LLM_TIMEOUT = 300       # seconds per call
 LLM_MAX_RETRIES = 4     # retries when the API says "too many requests" (HTTP 429) or has a server error
 LLM_MAX_WAIT = 30       # seconds; if the API asks us to wait longer (e.g. the daily token limit), stop with an error
+LLM_FALLBACK_PAUSE = 600  # seconds the chat app stays on the fallback model before trying the main one again
 LLM_MAX_WAIT_PER_MINUTE = 65  # seconds; a per-minute limit (Groq free tier: 8,000 tokens/min) is always waited out
 LLM_CACHE_ENABLED = True  # same provider + model + prompt -> answer read from disk, no API call
 LLM_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "llm"
@@ -138,6 +139,7 @@ GROQ_API_KEY = GROQ_API_KEYS[0] if GROQ_API_KEYS else ""
 GROQ_URL = "https://api.groq.com/openai/v1"
 # gpt-oss models support strict JSON schemas (the answer always matches). 20b is cheaper and faster.
 GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"  # chat app: used when every key hits the 120b daily limit (own quota)
 GROQ_REASONING_EFFORT = "medium"  # gpt-oss "thinks" before answering: "low", "medium" or "high"
 
 # Ollama (local)
@@ -172,3 +174,23 @@ MEMORA_ASSISTANT_CONTEXT_CHARS = 300     # how much of the assistant's previous 
 MEMORA_BATCH_SIZE = 20
 MEMORA_RECALL_K = 100  # memories per answer; "total spending this week" needs every small event, not the top 10
 
+
+# --- Chat app (Phase 9, chat_app.py) ---
+CHAT_GRAPH_ID = "chat"        # the chat app's own graph (separate from "demo" and the benchmarks)
+CHAT_CONTEXT_TURNS = 6        # recent chat turns shown to the answering LLM besides the recalled memory
+CHAT_STATE_FILE = PROJECT_ROOT / "cache" / "chat_state.json"  # chat history + simulated clock (gitignored)
+CHAT_GRAPH_MAX_EVENTS = 30    # most recent live events drawn in the graph picture
+
+# --- Tracing (Phase 10, memo/tracing.py) ---
+# Langfuse keys go in .env: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL. Without keys: no tracing.
+TRACING_ENABLED = True
+LANGFUSE_PUBLIC_KEY = _env.get("LANGFUSE_PUBLIC_KEY", "")
+LANGFUSE_SECRET_KEY = _env.get("LANGFUSE_SECRET_KEY", "")
+LANGFUSE_BASE_URL = _env.get("LANGFUSE_BASE_URL") or _env.get("LANGFUSE_HOST") or "https://cloud.langfuse.com"
+TRACING_ENVIRONMENT = "development"  # Langfuse environment, keeps these traces apart from any later "production"
+# USD per 1 million tokens: (input, cached input, output); reasoning tokens are billed as output. Used for the cost
+# shown on each traced LLM call. A model missing here shows tokens without cost. Check https://groq.com/pricing:
+# 0.15 / 0.075 / 0.60 is the widely cited gpt-oss-120b price; a Dec 2026 report says it rose to 0.33 / ? / 0.71.
+LLM_PRICES = {
+    "openai/gpt-oss-120b": (0.15, 0.075, 0.60),
+}

@@ -1,3 +1,5 @@
 neo4j>=5.20,<6
 requests>=2.31
 pytest>=8
+streamlit>=1.40
+langfuse==5.3.0

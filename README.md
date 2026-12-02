@@ -4,7 +4,7 @@ A memory for a conversational assistant that works a bit like a human brain: a *
 where memories **fade over time**, come back stronger when you **talk about them again**, very important ones
 **never fade**, and faded ones leave a short **summary** behind.
 
-Status: **Phases 0-8 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
+Status: **Phases 0-10 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -88,6 +88,23 @@ with forgetting on and off. Put the Memora repo in `third_party/Memora` first. S
 model, so compare on vs off rather than with the paper's Table 3. One weekly persona needs more tokens than the
 Groq free tier gives per day; a stopped run continues from the cache when started again.
 
+## Tracing (Langfuse)
+
+With Langfuse keys in `.env`, every LLM call is traced (`memo/tracing.py`): the exact prompt, the answer, the
+model's reasoning, tokens (input / cached / output / reasoning, never counted twice) and cost. Calls are grouped
+into one trace per unit of work:
+
+| Trace | Steps inside |
+|---|---|
+| `chat-turn` (one per chat message; a chat = a session) | consolidate-memories, read-message-batch -> extract-memories, recall-memories, generate-reply |
+| `skip-ahead` (chat clock buttons) | consolidate-memories -> summarize-faded-events |
+| `ingest-memora-day` (benchmark; a run = a session) | read-message-batch -> extract-memories per batch, consolidate-memories |
+| `answer-memora-question` | recall-memories, answer-question, judge-answer per check; scores fama, memory_presence_accuracy, forgetting_absence_accuracy |
+
+Answers replayed from the disk cache are traced with `cache_hit` and zero usage. `release` = the git commit
+(`+changes` if edited), so runs of different prompt versions can be compared. Tests never send traces.
+`TRACING_ENABLED = False` in `memo/config.py` turns it off.
+
 ## Setup
 
 ```bash
@@ -101,6 +118,9 @@ pip install -r requirements.txt
    ```
    NEO4J_PASSWORD=your-local-neo4j-password
    GROQ_API_KEY=gsk_...
+   LANGFUSE_PUBLIC_KEY=pk-lf-...      # optional: tracing (Phase 10)
+   LANGFUSE_SECRET_KEY=sk-lf-...
+   LANGFUSE_BASE_URL=https://us.cloud.langfuse.com
    ```
    More Groq keys can be added as more lines starting with `GROQ` (used in turn when one hits its limit; note that
    Groq limits are per organisation, not per key).
@@ -113,6 +133,7 @@ Scripts take no command-line arguments.
 
 | Command | What it does | Needs |
 |---|---|---|
+| `streamlit run chat_app.py` | **chat with the memory**: see what each message saved, what each reply recalled, the graph, retention bars; skip time ahead to watch fading | Neo4j + LLM |
 | `python main.py` | full demo: a 4-month conversation read by the LLM, fading, summaries, recall | Neo4j + LLM |
 | `python demo_timeline.py` | the forgetting curve on hand-made events, day by day | Neo4j |
 | `python try_extract.py` | 22 test sentences through the LLM, to check what it extracts | Neo4j + LLM |
@@ -138,6 +159,8 @@ never simulated answers. The Groq free tier allows about 200,000 tokens a day fo
 | `memo/consolidate.py` | faded events -> summaries, then delete |
 | `memo/recall.py` | question -> plain text for an LLM |
 | `memo/bench/memora.py` | Memora benchmark: replay sessions, answer, judge, FAMA |
+| `memo/tracing.py` | Langfuse tracing: every LLM call with prompt, answer, reasoning, tokens, cost |
+| `memo/chat.py`, `chat_app.py` | chat turn (save, recall, answer), clock, graph picture; the Streamlit app |
 
 ## Phases
 
@@ -152,6 +175,8 @@ never simulated answers. The Groq free tier allows about 200,000 tokens a day fo
 | 6 | Recall | `memo/recall.py` |
 | 7 | Full demo + docs | `main.py`, this README |
 | 8 | Benchmarks (Memora first; later LoCoMo, LongMemEval, REALTALK) | `memo/bench/` |
+| 9 | Chat app: talk to it and watch the memory | `chat_app.py`, `memo/chat.py` |
+| 10 | Tracing with Langfuse (tokens and cost per step) | `memo/tracing.py` |
 
 Built in for benchmarks: every node has a `graph_id` (one per conversation), the clock follows real message dates,
 and forgetting can be switched off (`FORGETTING_ENABLED = False`) to measure what it costs.

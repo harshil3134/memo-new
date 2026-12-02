@@ -17,7 +17,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from memo import config
+from memo import config, tracing
 from memo.llm import LLMError
 from memo.store import MemoryStore, make_key
 
@@ -74,23 +74,33 @@ def consolidate(store: MemoryStore, now: datetime, llm) -> ConsolidationResult:
     if not faded:
         return result
 
-    failed = set()
-    for name, events in group_by_entity(faded).items():
-        old = store.get_summary(name)
-        try:
-            raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(name, old["text"] if old else None, events), SCHEMA)
-            text = raw.get("summary") if isinstance(raw, dict) else None
-            if not isinstance(text, str) or not text.strip():
-                raise LLMError(f"empty summary: {raw!r}")
-        except LLMError as e:
-            result.errors[name] = str(e)
-            failed |= {ev["id"] for ev in events}
-            continue
-        store.set_summary(name, text, now, (old["event_count"] if old else 0) + len(events))
-        result.summaries[name] = " ".join(text.split())
+    # Only traced when something faded (consolidate also runs before every chat message).
+    with tracing.observe("consolidate-memories", as_type="chain",
+                         input={"now": f"{now:%Y-%m-%d %H:%M}",
+                                "faded_events": [f"{ev['text']} ({', '.join(ev['participants'])})" for ev in faded]}
+                         ) as span:
+        failed = set()
+        for name, events in group_by_entity(faded).items():
+            old = store.get_summary(name)
+            try:
+                raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(name, old["text"] if old else None, events),
+                                    SCHEMA, name="summarize-faded-events",
+                                    metadata={"entity": name, "events": len(events), "had_summary": bool(old)})
+                text = raw.get("summary") if isinstance(raw, dict) else None
+                if not isinstance(text, str) or not text.strip():
+                    raise LLMError(f"empty summary: {raw!r}")
+            except LLMError as e:
+                result.errors[name] = str(e)
+                failed |= {ev["id"] for ev in events}
+                continue
+            store.set_summary(name, text, now, (old["event_count"] if old else 0) + len(events))
+            result.summaries[name] = " ".join(text.split())
 
-    to_delete = [ev["id"] for ev in faded if ev["id"] not in failed]
-    store.delete_events(to_delete)
-    result.deleted = to_delete
-    result.kept = [ev["id"] for ev in faded if ev["id"] in failed]
+        to_delete = [ev["id"] for ev in faded if ev["id"] not in failed]
+        store.delete_events(to_delete)
+        result.deleted = to_delete
+        result.kept = [ev["id"] for ev in faded if ev["id"] in failed]
+        span.update(output={"summaries": result.summaries, "deleted": len(result.deleted),
+                            "kept": len(result.kept), "errors": result.errors},
+                    level="ERROR" if result.errors else None)
     return result

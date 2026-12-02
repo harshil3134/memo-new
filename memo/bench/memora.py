@@ -25,7 +25,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from memo import config
+from memo import config, tracing
 from memo.consolidate import consolidate
 from memo.extract import process_messages
 from memo.recall import NOTHING, recall
@@ -140,10 +140,16 @@ def ingest(store: MemoryStore, sessions: list[dict], llm, log=print, on_day=None
         by_day[session["date"]] += session_messages(session)
     stats = {"days": 0, "messages": 0, "message_errors": 0, "summaries": 0, "deleted_events": 0}
     for day, messages in sorted(by_day.items()):
-        results = process_messages(store, messages, llm, batch_size=config.MEMORA_BATCH_SIZE)
+        with tracing.observe("ingest-memora-day", input={"day": day, "user_turns": len(messages)},
+                             metadata={"batch_size": config.MEMORA_BATCH_SIZE}) as span:
+            results = process_messages(store, messages, llm, batch_size=config.MEMORA_BATCH_SIZE)
+            night = datetime.fromisoformat(day) + timedelta(hours=23, minutes=59)
+            result = consolidate(store, night, llm)
+            errors = sum(1 for r in results if r.error)
+            span.update(output={"message_errors": errors, "faded_events_summarized": len(result.deleted),
+                                "store": store.stats()},
+                        level="ERROR" if errors or result.errors else None)
         _stop_if_rate_limited([r.error for r in results])
-        night = datetime.fromisoformat(day) + timedelta(hours=23, minutes=59)
-        result = consolidate(store, night, llm)
         _stop_if_rate_limited(list(result.errors.values()))
         stats["days"] += 1
         stats["messages"] += len(messages)
@@ -167,15 +173,15 @@ def answer_question(store: MemoryStore, question: dict, llm) -> tuple[str, str]:
         return NO_MEMORY_ANSWER, memory
     user = (f"User's Question: {question['question']}\n\nUser's Relevant Memories:\n{memory}\n\n"
             "Please provide a helpful answer based on these memories.")
-    raw = llm.chat_json(ANSWER_SYSTEM, user, ANSWER_SCHEMA)
+    raw = llm.chat_json(ANSWER_SYSTEM, user, ANSWER_SCHEMA, name="answer-question")
     return " ".join(str(raw.get("answer", "")).split()) or NO_MEMORY_ANSWER, memory
 
 
-def judge(answer: str, eval_question: str, llm) -> dict:
+def judge(answer: str, eval_question: str, llm, metadata: dict | None = None) -> dict:
     user = (f"Please evaluate the following AI response against the evaluation question.\n\n"
             f"AI RESPONSE TO EVALUATE:\n{answer}\n\nEVALUATION QUESTION:\n{eval_question}\n\n"
             "Provide your evaluation in JSON format with answer (yes/no), confidence (0.0-1.0), and explanation.")
-    raw = llm.chat_json(JUDGE_SYSTEM, user, JUDGE_SCHEMA)
+    raw = llm.chat_json(JUDGE_SYSTEM, user, JUDGE_SCHEMA, name="judge-answer", metadata=metadata)
     return {"answer": str(raw.get("answer", "")).lower(), "explanation": raw.get("explanation", "")}
 
 
@@ -183,18 +189,31 @@ def evaluate(store: MemoryStore, questions: list[dict], llm, log=print, on_quest
     from memo.llm import LLMError
     results = []
     for q in questions:
-        try:
-            answer, memory = answer_question(store, q, llm)
-            judged = [{**e, **judge(answer, e["question"], llm)} for e in q["evals"]]
-        except LLMError as err:
-            _stop_if_rate_limited([str(err)])
-            raise
-        for j in judged:
-            j["correct"] = j["answer"] == j["expected"]
-        presence = [j for j in judged if j["type"] == "memory_presence"]
-        forget = [j for j in judged if j["type"] == "forgetting_absence"]
-        fama = fama_score(sum(j["correct"] for j in presence), len(presence),
-                          sum(j["correct"] for j in forget), len(forget))
+        with tracing.observe("answer-memora-question", input=q["question"],
+                             metadata={"question_id": str(q["id"]), "task": q["task"],
+                                       "question_date": f"{q['date']:%Y-%m-%d}"}) as span:
+            try:
+                answer, memory = answer_question(store, q, llm)
+                judged = [{**e, **judge(answer, e["question"], llm,
+                                        {"check": e["type"], "expected": e["expected"]})} for e in q["evals"]]
+            except LLMError as err:
+                span.update(level="ERROR", status_message=str(err)[:500])
+                _stop_if_rate_limited([str(err)])
+                raise
+            for j in judged:
+                j["correct"] = j["answer"] == j["expected"]
+            presence = [j for j in judged if j["type"] == "memory_presence"]
+            forget = [j for j in judged if j["type"] == "forgetting_absence"]
+            fama = fama_score(sum(j["correct"] for j in presence), len(presence),
+                              sum(j["correct"] for j in forget), len(forget))
+            span.update(output=answer, metadata={"missed": [j["question"] for j in judged if not j["correct"]]})
+            span.score_trace(name="fama", value=round(fama * 100, 1), comment=q["task"])
+            if presence:
+                span.score_trace(name="memory_presence_accuracy",
+                                 value=round(sum(j["correct"] for j in presence) / len(presence), 3))
+            if forget:
+                span.score_trace(name="forgetting_absence_accuracy",
+                                 value=round(sum(j["correct"] for j in forget) / len(forget), 3))
         results.append({"id": q["id"], "task": q["task"], "question": q["question"], "date": f"{q['date']:%Y-%m-%d}",
                         "answer": answer, "memory": memory, "judged": judged, "fama": fama})
         log(f"  [{q['task']}] {q['question']}  FAMA {fama * 100:.0f}")
@@ -245,12 +264,19 @@ def run_persona(period: str, persona: str, forgetting: bool, llm, max_sessions: 
             log(f"{graph_id}: {len(sessions)} sessions over {days_total} days, {len(questions)} questions. "
                 f"Progress: {progress_file}")
             save_progress()
-            ingest_stats = ingest(store, sessions, llm, log, on_day=lambda st, store_stats: save_progress(
-                days_done=st["days"], last_day=st["last_day"], user_turns_read=st["messages"],
-                message_errors=st["message_errors"], store=store_stats))
-            save_progress(status="answering and judging")
-            results = evaluate(store, questions, llm, log,
-                               on_question=lambda done, total: save_progress(questions_done=done))
+            # One benchmark run = one Langfuse session; every day and question trace carries the run settings.
+            run_id = f"memora-{graph_id}-{datetime.now():%Y%m%d-%H%M%S}"
+            with tracing.attributes(session_id=run_id, tags=["memora", period],
+                                    metadata={"feature": "memora", "persona": persona, "period": period,
+                                              "forgetting": str(forgetting), "graph_id": graph_id,
+                                              "batch_size": str(config.MEMORA_BATCH_SIZE),
+                                              "recall_k": str(config.MEMORA_RECALL_K)}):
+                ingest_stats = ingest(store, sessions, llm, log, on_day=lambda st, store_stats: save_progress(
+                    days_done=st["days"], last_day=st["last_day"], user_turns_read=st["messages"],
+                    message_errors=st["message_errors"], store=store_stats))
+                save_progress(status="answering and judging")
+                results = evaluate(store, questions, llm, log,
+                                   on_question=lambda done, total: save_progress(questions_done=done))
             store_stats = store.stats()
     except BenchmarkStopped as e:
         save_progress(status="stopped (rate limit): run again later, the finished part comes from the cache",
@@ -258,6 +284,7 @@ def run_persona(period: str, persona: str, forgetting: bool, llm, max_sessions: 
         raise
     finally:
         config.FORGETTING_ENABLED = old_setting
+        tracing.flush()
 
     report = {
         "benchmark": "memora", "period": period, "persona": persona, "forgetting": forgetting,

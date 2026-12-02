@@ -9,7 +9,7 @@ That is more than the Groq free tier gives per day for gpt-oss-120b. If the limi
 message; run it again later: everything already answered comes from the cache, so it continues where it stopped.
 """
 
-from memo import config
+from memo import config, tracing
 from memo.bench.memora import BenchmarkStopped, run_persona
 from memo.llm import make_llm
 
@@ -43,4 +43,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        tracing.flush()  # send the last traces to Langfuse

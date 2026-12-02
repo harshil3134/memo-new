@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from memo import config
+from memo import config, tracing
 from memo.llm import LLMError, LLMInvalidOutput
 from memo.store import MemoryStore, make_key, make_type
 
@@ -522,6 +522,31 @@ def process_messages(store: MemoryStore, messages: list[tuple[datetime, str]], l
 
 
 def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> list[MessageResult]:
+    """One LLM call for `batch` (traced as read-message-batch; a split shows up as nested batches)."""
+    with tracing.observe("read-message-batch", as_type="chain",
+                         input=[{"time": f"{t:%Y-%m-%d %H:%M}", "text": text} for t, text in batch]) as span:
+        results = _read_batch(store, batch, llm)
+        span.update(output=[_traced_result(r) for r in results],
+                    level="ERROR" if any(r.error for r in results) else None,
+                    metadata={"messages": len(batch)})
+        return results
+
+
+def _traced_result(r: MessageResult) -> dict:
+    """What one message changed, short enough to read in a trace."""
+    ex = r.extraction
+    out = {"relations": [f"{x['subject']} {x['type']} {x['object']} [{status}]" for x, status in r.relation_results],
+           "attributes": [f"{a['entity']}.{a['key']} = {a['value']} [{status}]" for a, status in r.attribute_results],
+           "new_events": [f"{e['text']} (importance {e['importance']})" for e in ex.new_events],
+           "revived_events": r.revived_event_ids,
+           "ended": [str(f) for f, _ in r.ended_results],
+           "dropped": ex.dropped}
+    if r.error:
+        out["error"] = r.error
+    return {k: v for k, v in out.items() if v}
+
+
+def _read_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> list[MessageResult]:
     all_entities = store.entities()
     known = find_known_entities(" \n ".join(text for _, text in batch), all_entities)
     # Documents being worked on, even if this batch does not repeat their names ("update the budget").
@@ -536,7 +561,10 @@ def _process_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -
     try:
         used_types = [t["type"] for t in store.relation_types() if t["type"] not in config.CORE_RELATION_TYPES]
         raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(batch, known, candidates, used_types,
-                                                             known_facts(store, known)), SCHEMA)
+                                                             known_facts(store, known)), SCHEMA,
+                            name="extract-memories",
+                            metadata={"messages": len(batch), "known_entities": len(known),
+                                      "candidate_events": len(candidates)})
     except LLMInvalidOutput:
         if len(batch) > 1:  # a shorter answer usually fits: do each half on its own
             half = len(batch) // 2

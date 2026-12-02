@@ -14,7 +14,7 @@ See the graph at http://localhost:7474 with:  MATCH (n {graph_id: 'demo'}) RETUR
 
 from datetime import datetime, timedelta
 
-from memo import config
+from memo import config, tracing
 from memo.clock import SimClock
 from memo.consolidate import consolidate
 from memo.extract import process_messages
@@ -103,4 +103,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        tracing.flush()  # send the last traces to Langfuse

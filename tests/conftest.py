@@ -11,6 +11,9 @@ from neo4j import GraphDatabase
 from memo import config
 from memo.store import MemoryStore
 
+# Tests never send traces to Langfuse (tests/test_tracing.py checks the tracing code itself).
+config.TRACING_ENABLED = False
+
 TEST_GRAPH = "test_store"
 OTHER_GRAPH = "test_store_other"
 START = datetime(2026, 1, 1)
