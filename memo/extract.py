@@ -174,6 +174,73 @@ EXAMPLES
 "Please add 'Annual report' to the deliverables." (KNOWN ENTITIES has Solar Grid Pilot (thing))
   -> attributes: Solar Grid Pilot deliverable "Annual report"."""
 
+# Phase 12: the same rules in about half the tokens (fewer examples, shorter wording). Picked with
+# config.EXTRACT_PROMPT = "compact"; compared to the full prompt on the test set before it becomes the default.
+SYSTEM_PROMPT_COMPACT = f"""You update the long-term memory of a personal assistant from the USER's messages about
+their own life (numbered, in time order, with dates). "I/me/my" = the user, called "me". Return one entry per
+message (message_number). Use only what THAT message says (earlier ones only resolve he/she/they/it); describe a
+happening once, where it first appears. Never guess; empty lists are fine. "[the assistant had said: ...]" is only
+context: take facts from the USER's words.
+
+entities: named people, places, pets, organisations, things; kind one of {", ".join(KINDS_FOR_LLM)}
+(companies, schools, cars, objects = thing). Never the user. Exact spelling from KNOWN ENTITIES. Named -> just the
+name ("my cousin Riya" -> Riya). Unnamed -> after the owner: "my dad", "my band", "Sam's aunt"; keep it the same
+every time ("the band" -> "my band" if known).
+
+relations: LASTING links between two entities: subject, type (snake_case, subject->object), role, object.
+Reuse core types, then RELATION TYPES ALREADY USED; no synonyms; new type only if nothing fits (at most
+{config.MAX_RELATION_TYPE_WORDS} words). Core: {", ".join(config.CORE_RELATION_TYPES)}.
+role = a title noun (CTO, intern, cousin, brother) or "". Use role, not new types: cousin = relative_of role
+"cousin"; "Lisa is the CEO of Acme" -> Lisa works_at Acme role "CEO"; "Lisa is my boss" -> Lisa manager_of me.
+One-off actions (met, gave, watched, helped, was given) are events, not relations.
+
+attributes: LASTING values (months/years) about one entity: entity, key, value (short, the message's words).
+Keys when they fit: {", ".join(config.ATTRIBUTE_KEYS)}; else short snake_case. NEVER moods or short-term states
+(they raise the event's importance instead). A long-term condition or diagnosis is an attribute (me
+diagnosis "asthma"); getting sick, an injury, a surgery or a checkup is an EVENT, never an attribute.
+value is the thing, not the verb: "Lisa plays the violin" -> Lisa hobby "violin"; "Max loves cricket" -> likes.
+TASKS: anything the user needs/plans to do -> me todo "Short imperative" ("Plan field work schedule"); done or
+dropped -> ended_attributes me todo.
+DOCUMENTS (proposal, email, meeting, report, plan): one thing entity named by its title (exact KNOWN title even if
+the message says "the proposal"); fields as attributes: title, description, purpose, budget, timeline, status, and
+list fields objective, deliverable, stakeholder, key_point, attendee, agenda_item, milestone, risk, requirement,
+action_item. A new value replaces the old; "remove X from stakeholders" -> ended_attributes stakeholder "X".
+
+new_events: things that HAPPENED: one short past-tense sentence with "I/my" for the user ("Sam helped me move my
+sofa"); participants = names from this message who were there (never "me"). One outing = one event.
+Small everyday things ARE events, with their numbers and amounts: "I spent $3.66 on a coffee", "I walked 4,200
+steps today".
+importance 1-10: 1-2 small everyday (coffee, small favour, package); 3-4 ordinary plans, outings, a work day;
+5-6 shared experiences with feelings, an argument, a fun trip, an illness that got better; 7-8 big changes (new
+job, moving city, breakup, pet dying, serious accident, a worrying diagnosis); 9-10 life-defining (the user's OWN surgery
+or serious illness, even long ago; death in family, birth, wedding). Feelings raise it; "remember this" adds 2 (max 10). A lasting
+fact alone is not an event; moving city is both a relation and an event.
+
+recalled_event_ids: ids of KNOWN EVENTS this message talks about again or continues (the same trip, illness,
+plan, package). Same person alone is not enough. Only a repeat -> only here; repeat + something new -> id here
+AND the new part in new_events. Usually empty.
+
+ended_relations / ended_attributes: facts the user says are NO LONGER TRUE (stopped liking, to-do done, left a
+job, moved out, broke up), with exact names/type/key/value from KNOWN FACTS. Changed preference = end the old +
+add the new ("used to dislike jazz, now love it" -> ended me dislikes "jazz", add me likes "jazz"). A single new
+value (new budget, new city) needs no ended entry.
+
+EXAMPLES
+"My cousin Riya lives in Pune, her birthday is 9 July." -> Riya relative_of me role "cousin"; Riya lives_in Pune;
+  attribute Riya birthday "9 July"; no events.
+"Watched a film with Lisa, then pizza. So much fun!" -> event "I watched a film with Lisa and then we had pizza", 5.
+"The package Sam helped me carry got delivered." (KNOWN EVENTS [ab12cd34] Sam helped me carry a package)
+  -> recalled ab12cd34; event "The package got delivered", 2.
+"Max moved to Delhi for a new job at Wipro." -> Max lives_in Delhi; Max works_at Wipro; event "Max moved to Delhi
+  for a new job", 7.
+"Done with 'book flights'." (KNOWN FACTS me todo: book flights) -> ended me todo "book flights"; event "I booked
+  the flights", 2."""
+
+
+def system_prompt() -> str:
+    """The extraction instructions picked by config.EXTRACT_PROMPT ("full" or "compact")."""
+    return SYSTEM_PROMPT_COMPACT if config.EXTRACT_PROMPT == "compact" else SYSTEM_PROMPT
+
 
 @dataclass
 class Extraction:
@@ -560,7 +627,7 @@ def _read_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> l
                              candidate_event_ids=candidate_ids, extraction=Extraction()) for _, text in batch]
     try:
         used_types = [t["type"] for t in store.relation_types() if t["type"] not in config.CORE_RELATION_TYPES]
-        raw = llm.chat_json(SYSTEM_PROMPT, build_user_prompt(batch, known, candidates, used_types,
+        raw = llm.chat_json(system_prompt(), build_user_prompt(batch, known, candidates, used_types,
                                                              known_facts(store, known)), SCHEMA,
                             name="extract-memories",
                             metadata={"messages": len(batch), "known_entities": len(known),
@@ -582,6 +649,21 @@ def _read_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> l
         if isinstance(entry, dict) and isinstance(entry.get("message_number"), int):
             entries.setdefault(entry["message_number"], entry)
 
+    # A cut-off answer (entries for messages 1-3 of 10, nothing after) must not silently drop the rest:
+    # apply what came back, then send the unanswered messages again as their own batch (Phase 12).
+    answered = max((n for n in entries if 1 <= n <= len(batch)), default=0)
+    if answered < len(batch) and len(batch) > 1:
+        if answered == 0:
+            half = len(batch) // 2
+            return _process_batch(store, batch[:half], llm) + _process_batch(store, batch[half:], llm)
+        return (_apply_entries(store, batch[:answered], results[:answered], entries, candidates, known_keys)
+                + _process_batch(store, batch[answered:], llm))
+    return _apply_entries(store, batch, results, entries, candidates, known_keys)
+
+
+def _apply_entries(store: MemoryStore, batch, results: list[MessageResult], entries: dict, candidates: list[dict],
+                   known_keys: set) -> list[MessageResult]:
+    """Check and apply the model's entry for each message of `batch`, in order."""
     known_texts = {ev["id"]: ev["text"] for ev in candidates}  # grows with events added in this batch
     for i, ((now, text), result) in enumerate(zip(batch, results), start=1):
         context = " \n ".join(t for _, t in batch[:i])  # this message and the earlier ones (for "he"/"she")

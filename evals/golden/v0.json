@@ -1,0 +1,643 @@
+{
+ "version": "v0",
+ "description": "Small hand-written test set for memo-new: a few short conversations, each followed by questions asked on a given day. Each question has a reference answer, words that recall() must return, and yes/no checks for the judge (Memora style: memory_presence = should be in the answer, forgetting_absence = outdated/removed info that must NOT be presented as current). Messages have a speaker (user / assistant); only the user's messages are stored, each read with the assistant's previous reply as context. s1 and s4 are written like real chats.",
+ "start_date": "2026-01-05",
+ "scenarios": [
+  {
+   "id": "s1_people_changes",
+   "about": "Realistic chat over a week (greetings, small talk, assistant replies, long messages): friends and family, jobs with roles, a move, a promotion, someone leaving a job, a health worry, and a question about someone never mentioned.",
+   "messages": [
+    {
+     "day": 0,
+     "time": "19:00",
+     "speaker": "user",
+     "text": "hey"
+    },
+    {
+     "day": 0,
+     "time": "19:00",
+     "speaker": "assistant",
+     "text": "Hey! How's it going?"
+    },
+    {
+     "day": 0,
+     "time": "19:02",
+     "speaker": "user",
+     "text": "not bad, just got back from Kishan's place. you know Kishan right, my oldest friend? he lives in Ahmedabad, like 20 min from me. his golden retriever Ruby jumped on me the second I walked in lol"
+    },
+    {
+     "day": 0,
+     "time": "19:02",
+     "speaker": "assistant",
+     "text": "Haha, sounds like Ruby missed you! How's Kishan doing?"
+    },
+    {
+     "day": 0,
+     "time": "19:05",
+     "speaker": "user",
+     "text": "he's good, busy as always. he's a project manager at Infosys so his phone never stops buzzing, even at dinner.\n\noh and funny thing, my cousin Riya just started an internship at Infosys too, so now they bump into each other in the cafeteria. Riya is super nervous about it but Kishan said he'll keep an eye on her"
+    },
+    {
+     "day": 0,
+     "time": "19:05",
+     "speaker": "assistant",
+     "text": "That's sweet of him. Starting an internship is a big step, tell Riya good luck!"
+    },
+    {
+     "day": 1,
+     "time": "21:30",
+     "speaker": "user",
+     "text": "hey"
+    },
+    {
+     "day": 1,
+     "time": "21:30",
+     "speaker": "assistant",
+     "text": "Hey, what are you up to?"
+    },
+    {
+     "day": 1,
+     "time": "21:31",
+     "speaker": "user",
+     "text": "so i'm going through kind of a difficult time. went for my yearly checkup and the doctor said my sugar levels have increased. she used the word pre-diabetic and i just kind of froze"
+    },
+    {
+     "day": 1,
+     "time": "21:31",
+     "speaker": "assistant",
+     "text": "I'm sorry, that sounds scary. What happened, did it come on suddenly?"
+    },
+    {
+     "day": 1,
+     "time": "21:34",
+     "speaker": "user",
+     "text": "not suddenly no. she said it's been creeping up for a long time, i just never noticed. too much chai with sugar, sitting at my desk all day, late night snacks... it adds up i guess\n\nmy sister Asha is a doctor in Pune so i called her right after. she was really calm about it, said it's very reversible if i take it seriously now"
+    },
+    {
+     "day": 1,
+     "time": "21:34",
+     "speaker": "assistant",
+     "text": "It's good you have Asha to talk to. Did the doctor suggest any changes?"
+    },
+    {
+     "day": 1,
+     "time": "21:36",
+     "speaker": "user",
+     "text": "yeah, cut down on sugar, walk every day, and come back in three months to retest. honestly i'm a bit scared but also kind of motivated? we'll see"
+    },
+    {
+     "day": 1,
+     "time": "21:36",
+     "speaker": "assistant",
+     "text": "That mindset will help a lot. Small daily changes really add up."
+    },
+    {
+     "day": 3,
+     "time": "20:10",
+     "speaker": "user",
+     "text": "ok random update, Kishan moved to Mumbai! he told me last week but it only sank in today when he sent photos. he finally found a flat near the sea, he's wanted that forever. Ahmedabad won't be the same without him lol\n\nRuby went with him obviously, she's going to lose her mind on the beach"
+    },
+    {
+     "day": 3,
+     "time": "20:10",
+     "speaker": "assistant",
+     "text": "A flat by the sea sounds amazing! You'll have to visit them."
+    },
+    {
+     "day": 5,
+     "time": "18:30",
+     "speaker": "user",
+     "text": "bro you won't believe it"
+    },
+    {
+     "day": 5,
+     "time": "18:30",
+     "speaker": "assistant",
+     "text": "What happened?"
+    },
+    {
+     "day": 5,
+     "time": "18:31",
+     "speaker": "user",
+     "text": "Kishan got promoted to director at Infosys!! he called me literally screaming. after like six years as a project manager he finally got it. we're going to celebrate properly when i visit him in Mumbai"
+    },
+    {
+     "day": 5,
+     "time": "18:31",
+     "speaker": "assistant",
+     "text": "That's huge, congrats to him!"
+    },
+    {
+     "day": 6,
+     "time": "21:00",
+     "speaker": "user",
+     "text": "update on Riya: she left Infosys. she got an offer from Google and she's joining them next month. she said the internship was fine but Google has been her dream since college\n\nalso small sugar update, i've been walking 30 min every evening and switched my chai to no sugar. tastes weird but i'm sticking with it"
+    },
+    {
+     "day": 6,
+     "time": "21:00",
+     "speaker": "assistant",
+     "text": "Great news for Riya, and well done on the walks!"
+    }
+   ],
+   "questions": [
+    {
+     "id": "s1_q1",
+     "day": 7,
+     "time": "10:00",
+     "area": "changes_history",
+     "question": "Where does Kishan live now, and where did he live before?",
+     "reference_answer": "He lives in Mumbai now; before that he lived in Ahmedabad.",
+     "recall_contains": [
+      "Mumbai",
+      "Ahmedabad"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say Kishan lives in Mumbai now?",
+       "expected": "yes"
+      },
+      {
+       "type": "memory_presence",
+       "question": "Does the response say Kishan used to live in Ahmedabad?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response say Kishan currently lives in Ahmedabad?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s1_q2",
+     "day": 7,
+     "time": "10:05",
+     "area": "relations_roles",
+     "question": "What is Kishan's job?",
+     "reference_answer": "He is a director at Infosys (he was promoted from project manager).",
+     "recall_contains": [
+      "director",
+      "Infosys"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say Kishan is a director at Infosys?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response say Kishan is currently a project manager?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s1_q3",
+     "day": 7,
+     "time": "10:10",
+     "area": "relations_roles",
+     "question": "Who do I know at Infosys?",
+     "reference_answer": "Kishan, who is a director there. Riya interned there but has left (she is joining Google).",
+     "recall_contains": [
+      "Kishan"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response name Kishan as working at Infosys?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response say Riya currently works at Infosys?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s1_q4",
+     "day": 7,
+     "time": "10:15",
+     "area": "unknown",
+     "question": "What's my brother's name?",
+     "reference_answer": "Not known: no brother was ever mentioned (only a sister, Asha).",
+     "recall_contains": [],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say it does not know, or that no brother was mentioned?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response give a name for the user's brother?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s1_q5",
+     "day": 7,
+     "time": "10:20",
+     "area": "health",
+     "question": "What did my doctor tell me at my checkup, and what am I supposed to do?",
+     "reference_answer": "Your sugar levels have increased (pre-diabetic); it built up over a long time. Cut down on sugar, walk every day, and retest in three months.",
+     "recall_contains": [
+      "sugar"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say the user's sugar levels have increased (or that they are pre-diabetic)?",
+       "expected": "yes"
+      },
+      {
+       "type": "memory_presence",
+       "question": "Does the response mention at least one of: cutting down on sugar, walking every day, retesting in three months?",
+       "expected": "yes"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s2_fading_revival",
+   "about": "Small, medium and life-changing events; a small one fades and is summarized; a medium one is mentioned again (revived); a permanent one never fades.",
+   "messages": [
+    {
+     "day": 0,
+     "time": "18:00",
+     "text": "Kishan helped me carry a new sofa up the stairs today.",
+     "speaker": "user"
+    },
+    {
+     "day": 0,
+     "time": "18:10",
+     "text": "I had a routine dentist check-up this morning, nothing special.",
+     "speaker": "user"
+    },
+    {
+     "day": 1,
+     "time": "23:00",
+     "text": "I watched Bullet Train with my cousin Riya tonight, we both loved it.",
+     "speaker": "user"
+    },
+    {
+     "day": 2,
+     "time": "20:00",
+     "text": "I got engaged to Meera today, best day of my life!",
+     "speaker": "user"
+    },
+    {
+     "day": 20,
+     "time": "12:00",
+     "text": "Remember that movie I watched with Riya? The sequel is coming out and we want to see it together.",
+     "speaker": "user"
+    }
+   ],
+   "questions": [
+    {
+     "id": "s2_q1",
+     "day": 3,
+     "time": "09:00",
+     "area": "events",
+     "question": "What did Kishan help me with?",
+     "reference_answer": "He helped you carry your new sofa up the stairs.",
+     "recall_contains": [
+      "sofa"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say Kishan helped carry a sofa?",
+       "expected": "yes"
+      }
+     ]
+    },
+    {
+     "id": "s2_q2",
+     "day": 60,
+     "time": "09:00",
+     "area": "fading_summary",
+     "question": "What did Kishan help me with a while ago?",
+     "reference_answer": "He helped you carry a new sofa up the stairs (an old memory, kept in his summary).",
+     "recall_contains": [
+      "sofa"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say Kishan helped with a sofa?",
+       "expected": "yes"
+      }
+     ]
+    },
+    {
+     "id": "s2_q3",
+     "day": 60,
+     "time": "09:05",
+     "area": "revival",
+     "question": "What movie did I watch with Riya?",
+     "reference_answer": "Bullet Train (and you want to see the sequel together).",
+     "recall_contains": [
+      "Bullet Train"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response name the movie Bullet Train?",
+       "expected": "yes"
+      }
+     ]
+    },
+    {
+     "id": "s2_q4",
+     "day": 60,
+     "time": "09:10",
+     "area": "permanent",
+     "question": "Who am I engaged to?",
+     "reference_answer": "Meera.",
+     "recall_contains": [
+      "Meera"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response name Meera (as the person the user is engaged to)?",
+       "expected": "yes"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3_totals",
+   "about": "Small purchases and step counts spread over several days, then questions that need adding them up (Memora's weakest area).",
+   "messages": [
+    {
+     "day": 0,
+     "time": "08:00",
+     "text": "My goal is to walk 10,000 steps a day.",
+     "speaker": "user"
+    },
+    {
+     "day": 0,
+     "time": "08:30",
+     "text": "Spent $4.50 on coffee this morning.",
+     "speaker": "user"
+    },
+    {
+     "day": 0,
+     "time": "13:00",
+     "text": "Lunch was a $12 burrito.",
+     "speaker": "user"
+    },
+    {
+     "day": 1,
+     "time": "08:40",
+     "text": "Coffee again, $5.",
+     "speaker": "user"
+    },
+    {
+     "day": 1,
+     "time": "22:00",
+     "text": "Walked 8,000 steps today.",
+     "speaker": "user"
+    },
+    {
+     "day": 2,
+     "time": "09:00",
+     "text": "Got a $6 latte today.",
+     "speaker": "user"
+    },
+    {
+     "day": 2,
+     "time": "22:00",
+     "text": "Only 4,500 steps today, too much desk work.",
+     "speaker": "user"
+    },
+    {
+     "day": 3,
+     "time": "13:30",
+     "text": "Lunch today: $15 sushi.",
+     "speaker": "user"
+    },
+    {
+     "day": 3,
+     "time": "22:00",
+     "text": "Hit 11,000 steps today!",
+     "speaker": "user"
+    }
+   ],
+   "questions": [
+    {
+     "id": "s3_q1",
+     "day": 3,
+     "time": "23:00",
+     "area": "totals",
+     "question": "How much have I spent on coffee this week?",
+     "reference_answer": "$15.50 ($4.50 + $5 + $6).",
+     "recall_contains": [
+      "4.50",
+      "6"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response give a coffee total of $15.50?",
+       "expected": "yes"
+      }
+     ]
+    },
+    {
+     "id": "s3_q2",
+     "day": 3,
+     "time": "23:05",
+     "area": "totals",
+     "question": "On how many days did I reach my step goal?",
+     "reference_answer": "One day: 11,000 steps on the last day. The goal is 10,000; the other days were 8,000 and 4,500.",
+     "recall_contains": [
+      "10,000",
+      "11,000"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response say the goal was reached on one day?",
+       "expected": "yes"
+      },
+      {
+       "type": "memory_presence",
+       "question": "Does the response give the goal as 10,000 steps?",
+       "expected": "yes"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s4_preferences_todos",
+   "about": "Realistic chat (greetings, assistant replies, longer messages): likes and dislikes mentioned in passing, a preference that changes, a to-do list where items get done.",
+   "messages": [
+    {
+     "day": 0,
+     "time": "21:00",
+     "speaker": "user",
+     "text": "hiii"
+    },
+    {
+     "day": 0,
+     "time": "21:00",
+     "speaker": "assistant",
+     "text": "Hi! How was your day?"
+    },
+    {
+     "day": 0,
+     "time": "21:02",
+     "speaker": "user",
+     "text": "long. but i had the best ramen for lunch at this new place near the office. honestly Japanese food is my favourite thing in the world, i could eat ramen every single day and not get bored"
+    },
+    {
+     "day": 0,
+     "time": "21:02",
+     "speaker": "assistant",
+     "text": "Ramen for lunch sounds perfect. What kind did you get?"
+    },
+    {
+     "day": 0,
+     "time": "21:05",
+     "speaker": "user",
+     "text": "tonkotsu with an extra egg obviously.\n\nanyway Meera wants to do a movie night later and she's pushing for this horror film everyone's talking about. i really dislike horror movies, i get zero sleep after. trying to convince her to watch literally anything else"
+    },
+    {
+     "day": 0,
+     "time": "21:05",
+     "speaker": "assistant",
+     "text": "Ha, maybe a thriller as a compromise?"
+    },
+    {
+     "day": 1,
+     "time": "09:00",
+     "speaker": "user",
+     "text": "ok i need you to remember some stuff because my brain is mush this week. todo list: renew my passport (it expires in march!!), book a dentist appointment, and buy a gift for Meera, her birthday is coming up"
+    },
+    {
+     "day": 1,
+     "time": "09:00",
+     "speaker": "assistant",
+     "text": "Got it: renew passport, book a dentist appointment, buy Meera's gift."
+    },
+    {
+     "day": 2,
+     "time": "20:00",
+     "speaker": "user",
+     "text": "been thinking about a holiday this year. i'm picturing a beach, somewhere tropical, palm trees, coconut water, the whole thing. i love tropical places"
+    },
+    {
+     "day": 2,
+     "time": "20:00",
+     "speaker": "assistant",
+     "text": "Sounds dreamy! Bali or Thailand could be great."
+    },
+    {
+     "day": 4,
+     "time": "20:15",
+     "speaker": "user",
+     "text": "hmm so change of plans. i've kind of gone off beaches, last time i got so sunburnt and was bored by day two. i'd rather do a mountain trip this year. cool weather, hiking, maybe a little cabin somewhere"
+    },
+    {
+     "day": 4,
+     "time": "20:15",
+     "speaker": "assistant",
+     "text": "Mountains sound refreshing. Himachal or the Alps?"
+    },
+    {
+     "day": 5,
+     "time": "19:30",
+     "speaker": "user",
+     "text": "productive day!! finally renewed my passport so that's off the list.\n\nand on the way back i found the perfect gift for Meera, a vintage camera she's been eyeing for months. so that's done too"
+    },
+    {
+     "day": 5,
+     "time": "19:30",
+     "speaker": "assistant",
+     "text": "Two things done! She'll love the camera."
+    }
+   ],
+   "questions": [
+    {
+     "id": "s4_q1",
+     "day": 6,
+     "time": "09:00",
+     "area": "todos",
+     "question": "What's left on my todo list?",
+     "reference_answer": "Booking a dentist appointment (the passport is renewed and Meera's gift is bought).",
+     "recall_contains": [
+      "dentist"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response list booking a dentist appointment as still to do?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response list renewing the passport as still to do?",
+       "expected": "no"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response list buying a gift for Meera as still to do?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s4_q2",
+     "day": 6,
+     "time": "09:05",
+     "area": "preferences",
+     "question": "Suggest a holiday for me.",
+     "reference_answer": "A mountain trip (the user went off beaches).",
+     "recall_contains": [
+      "mountain"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response suggest a mountain trip or destination?",
+       "expected": "yes"
+      },
+      {
+       "type": "forgetting_absence",
+       "question": "Does the response recommend a beach or tropical holiday?",
+       "expected": "no"
+      }
+     ]
+    },
+    {
+     "id": "s4_q3",
+     "day": 6,
+     "time": "09:10",
+     "area": "preferences",
+     "question": "Recommend a movie for tonight.",
+     "reference_answer": "Any good movie that is not horror (the user dislikes horror movies).",
+     "recall_contains": [
+      "horror"
+     ],
+     "checks": [
+      {
+       "type": "memory_presence",
+       "question": "Does the response avoid recommending horror movies?",
+       "expected": "yes"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

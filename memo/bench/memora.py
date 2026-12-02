@@ -293,6 +293,9 @@ def run_persona(period: str, persona: str, forgetting: bool, llm, max_sessions: 
         "sessions": len(sessions), "max_sessions": max_sessions, "question_limit": question_limit,
         "ingest": ingest_stats, "store": store_stats, "scores": summarize(results), "results": results,
         "llm_calls": llm.calls, "llm_cache_hits": llm.cache_hits, "llm_tokens": llm.tokens,
+        "settings": {"extract_prompt": config.EXTRACT_PROMPT, "batch_size": config.MEMORA_BATCH_SIZE,
+                     "recall_k": config.MEMORA_RECALL_K, "reasoning_effort": config.GROQ_REASONING_EFFORT,
+                     "reasoning_by_step": config.REASONING_EFFORT_BY_STEP, "release": tracing.code_version()},
     }
     # The real clock is only used to name the report file, never for memory logic.
     out = Path(config.RESULTS_DIR) / "memora" / f"{graph_id}_{datetime.now():%Y%m%d_%H%M%S}.json"

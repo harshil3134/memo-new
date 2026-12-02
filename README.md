@@ -4,7 +4,7 @@ A memory for a conversational assistant that works a bit like a human brain: a *
 where memories **fade over time**, come back stronger when you **talk about them again**, very important ones
 **never fade**, and faded ones leave a short **summary** behind.
 
-Status: **Phases 0-10 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
+Status: **Phases 0-11 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -105,6 +105,19 @@ Answers replayed from the disk cache are traced with `cache_hit` and zero usage.
 (`+changes` if edited), so runs of different prompt versions can be compared. Tests never send traces.
 `TRACING_ENABLED = False` in `memo/config.py` turns it off.
 
+## Test set (Phase 11)
+
+`evals/golden/v0.json`: 4 short conversations (two written like real chats, with assistant replies and long
+messages) and 14 questions asked on given days. Each question has a reference answer, words `recall()` must
+return, and Memora-style yes/no checks. `python run_eval.py` uploads it as the Langfuse dataset `memo-golden-v0`
+and runs it as an experiment: one graph per scenario (`eval_<run>_<scenario>`, cleared and deleted, so it can be
+run any number of times), the scenario's messages read up to each question's time, then recall + the chat reply
+prompt. Scores per question (recall_hit, fama, presence / forgetting accuracy; judge gpt-oss-120b) and per run
+(averages, fama per area, tokens per step). Compare runs in Langfuse: Datasets -> memo-golden-v0.
+
+Baseline (2026-12-02, run baseline-3): FAMA 89.3, recall_hit 0.92, 54k system tokens + 12k judge tokens.
+Runs vary by about one question (the LLM sometimes splits a batch differently), so treat +-7 FAMA as noise.
+
 ## Setup
 
 ```bash
@@ -138,6 +151,7 @@ Scripts take no command-line arguments.
 | `python demo_timeline.py` | the forgetting curve on hand-made events, day by day | Neo4j |
 | `python try_extract.py` | 22 test sentences through the LLM, to check what it extracts | Neo4j + LLM |
 | `python -m memo.decay` | print the forgetting table | nothing |
+| `python run_eval.py` | our test set (`evals/golden/`) as a Langfuse experiment: scores per area + tokens per step | Neo4j + LLM + Langfuse |
 | `python run_memora.py` | Memora benchmark (settings `MEMORA_*` in config), forgetting on vs off | Neo4j + LLM + `third_party/Memora` |
 | `python -m pytest` | all tests | Neo4j + Groq key (those tests skip otherwise) |
 
@@ -177,6 +191,7 @@ never simulated answers. The Groq free tier allows about 200,000 tokens a day fo
 | 8 | Benchmarks (Memora first; later LoCoMo, LongMemEval, REALTALK) | `memo/bench/` |
 | 9 | Chat app: talk to it and watch the memory | `chat_app.py`, `memo/chat.py` |
 | 10 | Tracing with Langfuse (tokens and cost per step) | `memo/tracing.py` |
+| 11 | Test set + experiments | `evals/golden/v0.json`, `memo/bench/golden.py`, `memo/bench/eval_run.py`, `run_eval.py` |
 
 Built in for benchmarks: every node has a `graph_id` (one per conversation), the clock follows real message dates,
 and forgetting can be switched off (`FORGETTING_ENABLED = False`) to measure what it costs.

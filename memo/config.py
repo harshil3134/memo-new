@@ -141,6 +141,10 @@ GROQ_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"  # chat app: used when every key hits the 120b daily limit (own quota)
 GROQ_REASONING_EFFORT = "medium"  # gpt-oss "thinks" before answering: "low", "medium" or "high"
+# Per step (the name of the LLM call), overriding GROQ_REASONING_EFFORT. Reasoning is ~half of all extraction
+# tokens (Phase 12). Steps: extract-memories, generate-reply, summarize-faded-events, answer-question, judge-answer.
+# Phase 12: replies and summaries lose nothing on "low"; extraction must stay "medium" (low drops facts).
+REASONING_EFFORT_BY_STEP = {"generate-reply": "low", "answer-question": "low", "summarize-faded-events": "low"}
 
 # Ollama (local)
 OLLAMA_URL = "http://localhost:11434"
@@ -152,6 +156,7 @@ SELF_ALIASES = {"me", "i", "myself", "user", "the user"}  # names the LLM may us
 # Messages per LLM call. The ~2,300 tokens of instructions are paid once per batch, not once per message.
 # Keep a batch well under Groq's free-tier 8,000 tokens per minute (instructions + messages + answer).
 BATCH_SIZE = 10
+EXTRACT_PROMPT = "full"  # "full" or "compact" (compact: -26% tokens but 67/75 vs 74/75 on the real extraction tests)
 MAX_CANDIDATE_EVENTS = 20  # how many known events the LLM is shown to spot "this was mentioned again"
 # A "new" event whose words overlap a known event at least this much (Jaccard, 0-1) is treated as a mention
 # of that event instead, because small models often re-add an event instead of recalling it.
@@ -164,10 +169,10 @@ STOPWORDS = {"i", "me", "my", "a", "an", "the", "and", "with", "to", "of", "at",
 RESULTS_DIR = PROJECT_ROOT / "results"            # reports are written here (gitignored)
 MEMORA_DIR = PROJECT_ROOT / "third_party" / "Memora"  # copy of the Memora repo (commit a6493188), gitignored
 MEMORA_PERIOD = "weekly"                          # "weekly" (~150 sessions), "monthly" (~600), "quarterly" (~2000)
-MEMORA_PERSONAS = ["academic_researcher"]         # any of the 10 persona folder names in data/<period>/
+MEMORA_PERSONAS = ["academic_researcher", "software_engineer", "startup_founder"]         # any of the 10 persona folder names in data/<period>/
 MEMORA_MAX_SESSIONS = None   # None = every session; a number = only the first N (a cheap smoke test)
 MEMORA_QUESTION_LIMIT = None  # None = every question; a number = only the first N
-MEMORA_FORGETTING_MODES = [True, False]  # run with forgetting on and off, each in its own graph
+MEMORA_FORGETTING_MODES = [True]  # [True, False] = also a forgetting-off graph (no difference over one week)
 MEMORA_ASSISTANT_CONTEXT_CHARS = 300     # how much of the assistant's previous turn is shown with a user turn
 # Messages per LLM call while replaying Memora (BATCH_SIZE stays for the demo/tests). 20 halves the instructions
 # overhead and still fits Groq's free-tier 8,000 tokens/minute; a batch that does not fit is split automatically.
@@ -194,3 +199,11 @@ TRACING_ENVIRONMENT = "development"  # Langfuse environment, keeps these traces 
 LLM_PRICES = {
     "openai/gpt-oss-120b": (0.15, 0.075, 0.60),
 }
+
+# --- Our own test set (Phase 11, memo/bench/golden.py, evals/golden/) ---
+EVAL_SET = PROJECT_ROOT / "evals" / "golden" / "v0.json"
+EVAL_DATASET_PREFIX = "memo-golden"   # Langfuse dataset name = <prefix>-<version>, e.g. memo-golden-v0
+EVAL_BATCH_SIZE = 10                  # user messages per extraction call while replaying a scenario
+EVAL_JUDGE_MODEL = "openai/gpt-oss-120b"  # same judge for every run so scores compare (20b misjudged "Meera" and
+                                         # failed to produce JSON in the first run, 2026-12-02)
+EVAL_KEEP_GRAPHS = False              # True = keep the eval_* graphs after a run, to look at them in Neo4j

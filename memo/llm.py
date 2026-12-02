@@ -18,6 +18,7 @@ replayed from the cache, is traced as a Langfuse generation under that name (mem
 import hashlib
 import json
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import requests
@@ -38,6 +39,12 @@ class LLMInvalidOutput(LLMError):
     It happens now and then with long answers; asking again, or with less input, usually works."""
 
 
+# Groq HTTP 400 messages that mean "the model answered, but the answer was unusable": invalid / unparsable JSON,
+# or cut off at the output limit. Asking again or with less input usually works (LLMInvalidOutput).
+BAD_OUTPUT_MESSAGES = ("validate json", "failed to generate json", "parsing failed", "max completion tokens",
+                       "max_completion_tokens")
+
+
 class CachedLLM:
     """Shared part: the disk cache and JSON checking. Subclasses only implement _call()."""
 
@@ -51,6 +58,10 @@ class CachedLLM:
         self.cache_hits = 0
         self.tokens = 0      # tokens used by real calls (prompt + answer), when the API reports it
         self.last_info = {}  # set by _call: {"usage": OpenAI-style usage dict, "reasoning": str, "key": n}
+        # Tokens per call name (extract-memories, generate-reply, ...): "spent" = real calls, "replayed" = what
+        # cached answers cost when they were first made. spent + replayed = what the prompts cost.
+        self.usage = defaultdict(lambda: {"calls": 0, "cache_hits": 0, "spent": 0, "replayed": 0})
+        self.step = "llm-call"  # name of the call in progress (settings can differ per step, e.g. reasoning effort)
 
     def _options(self) -> dict:
         """Settings that change the answer (part of the cache key)."""
@@ -68,6 +79,7 @@ class CachedLLM:
     def chat_json(self, system: str, user: str, schema: dict, name: str = "llm-call",
                   metadata: dict | None = None) -> dict:
         """Ask for a JSON object shaped like `schema`. `name` and `metadata` label the traced generation."""
+        self.step = name
         path = self._cache_path(system, user, schema)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         params = {**self._options(), "response_format": "json_schema (strict)"}
@@ -77,6 +89,8 @@ class CachedLLM:
             if self.use_cache and path.exists():
                 self.cache_hits += 1
                 cached = json.loads(path.read_text())
+                self.usage[name]["cache_hits"] += 1
+                self.usage[name]["replayed"] += (cached.get("usage") or {}).get("total_tokens", 0)
                 gen.update(output={"role": "assistant", "content": cached["answer"],
                                    "reasoning": cached.get("reasoning")},
                            usage_details={"input": 0, "output": 0},
@@ -90,6 +104,8 @@ class CachedLLM:
                 gen.update(level="ERROR", status_message=str(e)[:500], metadata={"cache_hit": False})
                 raise
             self.calls += 1
+            self.usage[name]["calls"] += 1
+            self.usage[name]["spent"] += (self.last_info.get("usage") or {}).get("total_tokens", 0)
             usage, cost = tracing.usage_and_cost(self.model, self.last_info.get("usage"))
             reasoning = self.last_info.get("reasoning")
             gen.update(output={"role": "assistant", "content": content, "reasoning": reasoning},
@@ -136,8 +152,12 @@ class GroqLLM(CachedLLM):
             return True
         return False
 
+    def reasoning_effort(self) -> str | None:
+        """For the step in progress: config.REASONING_EFFORT_BY_STEP, else config.GROQ_REASONING_EFFORT."""
+        return config.REASONING_EFFORT_BY_STEP.get(self.step, config.GROQ_REASONING_EFFORT)
+
     def _options(self) -> dict:
-        return {**super()._options(), "reasoning_effort": config.GROQ_REASONING_EFFORT}
+        return {**super()._options(), "reasoning_effort": self.reasoning_effort()}
 
     def _call(self, system: str, user: str, schema: dict) -> str:
         if not self.api_key:
@@ -150,8 +170,8 @@ class GroqLLM(CachedLLM):
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "answer", "strict": True, "schema": schema}},
         }
-        if config.GROQ_REASONING_EFFORT and self.model.startswith("openai/gpt-oss"):
-            body["reasoning_effort"] = config.GROQ_REASONING_EFFORT
+        if self.reasoning_effort() and self.model.startswith("openai/gpt-oss"):
+            body["reasoning_effort"] = self.reasoning_effort()
         attempt = 0
         while True:
             try:
@@ -195,8 +215,9 @@ class GroqLLM(CachedLLM):
             # The request is bigger than the per-minute cap: retrying can't help, but a smaller input can.
             if resp.status_code == 413:
                 raise LLMInvalidOutput(f"Groq: request too large for the per-minute limit (HTTP 413): {message}")
-            # The model's answer did not fit the schema: ask once more, then give up (the caller may split the input).
-            if resp.status_code == 400 and "validate json" in message.lower():
+            # The model's answer did not fit the schema (or was cut off because it got too long): ask once more,
+            # then give up; the caller may split the input (shorter answers fit).
+            if resp.status_code == 400 and any(s in message.lower() for s in BAD_OUTPUT_MESSAGES):
                 if attempt < 1:
                     attempt += 1
                     continue
@@ -250,7 +271,8 @@ class OllamaLLM(CachedLLM):
             data = resp.json()
             prompt, completion = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
             self.tokens += prompt + completion
-            self.last_info = {"usage": {"prompt_tokens": prompt, "completion_tokens": completion},
+            self.last_info = {"usage": {"prompt_tokens": prompt, "completion_tokens": completion,
+                                        "total_tokens": prompt + completion},
                               "reasoning": data["message"].get("thinking")}
             return data["message"]["content"]
         except (requests.RequestException, KeyError, ValueError) as e:
@@ -287,6 +309,15 @@ class FallbackLLM:
     @property
     def on_backup(self) -> bool:
         return time.time() < self.skip_primary_until
+
+    @property
+    def usage(self) -> dict:
+        merged = defaultdict(lambda: {"calls": 0, "cache_hits": 0, "spent": 0, "replayed": 0})
+        for llm in (self.primary, self.backup):
+            for name, counts in llm.usage.items():
+                for k, v in counts.items():
+                    merged[name][k] += v
+        return merged
 
     calls = property(lambda self: self.primary.calls + self.backup.calls)
     cache_hits = property(lambda self: self.primary.cache_hits + self.backup.cache_hits)

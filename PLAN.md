@@ -62,8 +62,8 @@ movie with Kishan, then dinner" (mid, ~2 months), "head surgery when I was 8" (p
 | 8 | Benchmarks (Memora first) | **done**: ended facts + adapter; smoke run passes. First full run (weekly academic_researcher, forgetting on): **FAMA 53.9** (presence 0.64, forgetting 0.86) |
 | 9 | Chat app | **written**: `chat_app.py` (Streamlit) + `memo/chat.py` + tests/test_chat.py, waiting for review |
 | 10 | Tracing (Langfuse) | **done, waiting for review**: chat-turn / skip-ahead traces audited in Langfuse; 202 tests pass |
-| 11 | Test-question set + eval runner | planned (user, 2026-12-02): small golden set, score vs tokens per variant |
-| 12 | Token reduction | planned: experiments on the golden set, then Memora |
+| 11 | Test set + experiments | **done, waiting for review**: dataset memo-golden-v0 in Langfuse, run_eval.py; baseline-3 FAMA 89.3, 54k system tokens |
+| 12 | Token reduction | **mostly done**: low effort for replies kept (-5%); low-effort extraction + compact prompt rejected; Memora 3 personas FAMA 57.3 |
 
 Also run `ollama serve` before Phase 4 and later.
 
@@ -203,6 +203,54 @@ BASE_URL = us.cloud). Design:
   + 250-500 reasoning tokens; generate-reply ~500. A pure question ("Who helped me with the sofa?") still pays a
   full extraction (3.6k tokens) that saves nothing. Phase 12 candidates: shorter system prompt, prompt caching
   (keep the prefix identical), lower reasoning effort, skip/cheapen extraction for questions.
+
+### Phase 11 — Test set + Langfuse experiments (2026-12-02)
+- evals/golden/v0.json (user reviewed): s1 people/changes + health and s4 preferences/todos as realistic chats
+  (speaker user/assistant, long messages), s2 fading/revival, s3 totals. 14 questions, 24 checks.
+- memo/bench/eval_run.py: upload_dataset() (items upserted by id memo-golden-v0-<qid>), run_experiment():
+  client.run_experiment(data=sorted DatasetItems, max_concurrency=1) so questions run in time order (a sync task
+  is called directly by the runner). ScenarioReplay: graph per scenario, user_turns up to the question time,
+  process_messages(EVAL_BATCH_SIZE=10), consolidate at the question time; answer = recall + chat reply prompt.
+  Evaluators: recall_hit (no LLM), judge (Memora prompt, EVAL_JUDGE_MODEL 120b) -> fama / presence / forgetting.
+  Run evaluator: averages, fama_<area>, tokens per step (CachedLLM.usage: spent + replayed from cache).
+- Runs: baseline (FAMA 50: s1/s4 batches failed with Groq 400 "max completion tokens" / "Failed to generate JSON",
+  not recognised as bad output -> no split; fixed with llm.BAD_OUTPUT_MESSAGES), baseline-2 (85.7; 20b judge
+  replaced by 120b; s2_q4 check needed rephrasing because the judge never sees the question), baseline-3 (89.3).
+- Real failures left: s4_q2 holiday (changed preference beach -> mountains not recalled, recall_hit 0),
+  s3_q2 answer omits the goal. Run-to-run noise ~1 question (batch split / LLM nondeterminism).
+- Tokens (baseline-3): extract-memories 42k, generate-reply 11k, summaries 1k = 54k system; judge 12k.
+
+### Phase 12 — Token reduction (2026-12-02, in progress)
+Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 = FAMA 89.3, 54.1k system tokens.
+
+| Run | Change | FAMA | System tokens | Notes |
+|---|---|---|---|---|
+| reasoning-low | low effort for extract + reply + summaries | 82.1 | 35.5k (-34%) | low-effort extraction stored nothing for the pre-diabetic message -> health question lost |
+| reply-low | low effort for reply + summaries only | 89.3 | 51.7k (-4.5%) | no loss; extraction is ~82% of tokens |
+| compact-prompt | + EXTRACT_PROMPT = "compact" (4.7k chars vs 10.6k) | 67.9 | 31.9k | model answered messages 1-3 of a 10-message batch; 4-10 silently dropped |
+| compact-prompt-resend | same, after the cut-off fix | **89.3** | **40.2k (-26%)** | same two misses as baseline (s4_q2 holiday, s3_q2 goal) |
+
+- Fix: a cut-off answer (no entries after message k) applies 1..k and resends the rest as a new batch; no entry
+  at all -> split in half (extract._read_batch). Helps the full prompt too.
+- Decided by the data: extraction must stay on medium effort. Compact prompt adds one rule (health conditions are
+  lasting attributes, example "asthma", not the test's wording).
+- Compact prompt REJECTED after the unit tests: 25 real extraction tests x 3 uncached runs: full 74/75, compact
+  67/75 (surgery not permanent, unnamed band, outing importance, move). The 14-question test set was too small to
+  see it. Kept in code (EXTRACT_PROMPT = "compact") for later work; default "full".
+- Defaults now: REASONING_EFFORT_BY_STEP low for generate-reply, answer-question, summarize-faded-events;
+  MEMORA_FORGETTING_MODES = [True]. Memora reports record their settings.
+- Groq Dev Tier paid (user, 2026-12-02). Memora weekly, forgetting on, full prompt, answers on low effort:
+
+| Persona | FAMA | Remembering | Reasoning | Recommending | Tokens |
+|---|---|---|---|---|---|
+| academic_researcher (old run: 53.9) | 66.6 | 47.0 | 86.7 | 66.0 | 544k |
+| software_engineer | 56.4 | 50.4 | 53.3 | 65.5 | 601k |
+| startup_founder | 48.8 | 46.5 | 40.0 | 60.0 | 1,138k |
+| **all 45 questions** | **57.3** | 48.0 | 60.0 | 63.8 | 2.28M (~$0.70) |
+
+  Failures: (1) whole documents never stored -> "I don't have enough information" (3 emails, 1 meeting notes);
+  (2) food/coffee totals wrong (summing many small events); (3) "daily step goal" judged from one day only.
+  startup_founder used 2x the tokens of the others: to check (batch splits/retries?).
 
 ---
 
