@@ -133,8 +133,14 @@ LLM_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "llm"
 # It is read from there (or from the environment), never written in this file, so it can't end up in git.
 # More keys: add more lines whose name starts with GROQ (e.g. GROQ_API_KEY_2=gsk_...). They are used in file
 # order: when one key hits its daily limit or is rejected, the client switches to the next one.
-GROQ_API_KEYS = [v for k, v in _env.items() if k.upper().startswith("GROQ") and v] or \
-                ([os.environ["GROQ_API_KEY"]] if os.environ.get("GROQ_API_KEY") else [])
+# Which .env keys to use (names, in order). None = every GROQ* key. The paid Dev Tier keys (GROQ_API_KEY, groq_2)
+# are for benchmark runs; fixing and testing uses the free keys (user, 2026-12-02).
+GROQ_FREE_KEYS = ["GROQ_API_KEY_3", "GROQ_API_KEY_4"]
+GROQ_DEV_TIER_KEYS = ["GROQ_API_KEY", "groq_2"]
+GROQ_USE_KEYS = GROQ_FREE_KEYS
+GROQ_API_KEYS = [v for k, v in _env.items() if k.upper().startswith("GROQ") and v
+                 and (GROQ_USE_KEYS is None or k in GROQ_USE_KEYS)] or \
+                ([os.environ["GROQ_API_KEY"]] if os.environ.get("GROQ_API_KEY") and GROQ_USE_KEYS is None else [])
 GROQ_API_KEY = GROQ_API_KEYS[0] if GROQ_API_KEYS else ""
 GROQ_URL = "https://api.groq.com/openai/v1"
 # gpt-oss models support strict JSON schemas (the answer always matches). 20b is cheaper and faster.

@@ -133,6 +133,12 @@ from what the USER says, never from what the assistant said.
    If the user says "remember this", "never forget" or that it matters a lot, add 2 (at most 10).
    A lasting fact is not an event: "Sam has a cat" is only a relation, "Sam's birthday is 3 May" only an attribute.
    Moving to a new city is both a relation (lives_in) and an event.
+   SPENDING AND COUNTS: every purchase and every daily count is its own event (importance 1-2), always written
+   in this form with the exact number and what it was for: "I spent $3.41 on coffee", "I spent $28.50 on
+   groceries", "I spent $9.84 on lunch", "I walked 14,096 steps". Say what it was for with one of these words when
+   it fits: coffee, breakfast, lunch, dinner, groceries, snacks ("Speaking of breakfast, I picked up bagels for
+   $5.40" -> "I spent $5.40 on breakfast bagels"). Never merge two purchases into one event, never leave out the
+   amount. Goals and budgets ("keep coffee under $30 a week") are me goal attributes, not events.
 
 5. recalled_event_ids: the ids of KNOWN EVENTS that this message talks about again OR continues: the same
    thing, trip, illness, plan or story (the package Sam helped carry has now arrived; the trip we planned
@@ -208,8 +214,9 @@ action_item. A new value replaces the old; "remove X from stakeholders" -> ended
 
 new_events: things that HAPPENED: one short past-tense sentence with "I/my" for the user ("Sam helped me move my
 sofa"); participants = names from this message who were there (never "me"). One outing = one event.
-Small everyday things ARE events, with their numbers and amounts: "I spent $3.66 on a coffee", "I walked 4,200
-steps today".
+Every purchase and daily count is its own event in a fixed form with the exact number: "I spent $3.41 on coffee",
+"I spent $9.84 on lunch", "I walked 14,096 steps"; name it with coffee/breakfast/lunch/dinner/groceries/snacks when it
+fits ("I spent $5.40 on breakfast bagels"). Goals and budgets are me goal attributes, not events.
 importance 1-10: 1-2 small everyday (coffee, small favour, package); 3-4 ordinary plans, outings, a work day;
 5-6 shared experiences with feelings, an argument, a fun trip, an illness that got better; 7-8 big changes (new
 job, moving city, breakup, pet dying, serious accident, a worrying diagnosis); 9-10 life-defining (the user's OWN surgery

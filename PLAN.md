@@ -251,6 +251,15 @@ Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 
   Failures: (1) whole documents never stored -> "I don't have enough information" (3 emails, 1 meeting notes);
   (2) food/coffee totals wrong (summing many small events); (3) "daily step goal" judged from one day only.
   startup_founder used 2x the tokens of the others: to check (batch splits/retries?).
+- Totals fix (2026-12-02, after commit a3b5866): storage was fine (all purchases stored, sums = expected); the answer
+  LLM added up wrong. memo/tally.py computes in code: per-category spending over the 7 calendar days ending today,
+  food total, steps per day / average / total, and each goal checked ("NOT met on average", "OVER budget by $x").
+  recall adds it as a Totals block when the question is about money/steps/goals. Prompt line: one event per
+  purchase/count in a fixed form with a category word. On the stored graphs every expected number matches except
+  one startup_founder coffee stored as "a new bag of beans" (the new prompt line covers it).
+  Re-answer on free keys: academic 86.7 (only the step goal missed -> goal checks added after), stopped by the free
+  org's daily limit (200k). To do: finish the re-answer + real extraction tests when the free quota frees up.
+- Keys: config.GROQ_USE_KEYS; free keys for fixing, Dev Tier keys only for benchmark runs (user).
 
 ---
 

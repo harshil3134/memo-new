@@ -15,6 +15,7 @@ recall():
    The top k are kept. (Keyword overlap for now; embeddings later.)
 4. Facts about the focus: current links (with roles and since when), past links (history), attributes, and the
    summaries of their faded events.
+5. Questions about money, steps or goals also get exact totals computed in code (memo/tally.py).
 
 Recall never revives a memory: only a real mention in the conversation does (extract.py). So asking about
 something does not change what is remembered.
@@ -23,7 +24,7 @@ something does not change what is remembered.
 import re
 from datetime import datetime
 
-from memo import config, tracing
+from memo import config, tally, tracing
 from memo.extract import content_words, find_known_entities, name_parts
 from memo.store import MemoryStore, make_key
 
@@ -130,13 +131,20 @@ def _recall(store: MemoryStore, question: str, now: datetime, k: int) -> tuple[s
                   for e in focus for a in store.attributes(e["name"])]
     summaries = [f"About {_who(e['name'])}: {s['text']}" for e in focus if (s := store.get_summary(e["name"]))]
 
+    # Money and step counts: exact sums from code over every live memory of the user, not only the top k.
+    counts = []
+    if tally.wants_totals(question):
+        goals = [a["value"] for a in store.attributes(config.SELF_NAME) if a["key"] == "goal"]
+        counts = tally.totals(store.events(config.SELF_NAME, status="live"), now, goals)
+
     sections = [("Facts", current), ("Past facts (no longer true)", past), ("Details", attributes),
+                ("Totals (computed exactly from all memories: use these numbers, do not add up yourself)", counts),
                 ("Memories (most relevant first)", [describe_event(ev, now) for ev in top]),
                 ("Older memories (summaries of faded events)", summaries)]
     body = [f"{title}:\n" + "\n".join(f"- {line}" for line in lines) for title, lines in sections if lines]
     info = {"focus": [e["name"] for e in focus], "scope": len(scope), "live_events_in_scope": len(events),
             "memories_returned": len(top), "facts": len(current), "past_facts": len(past),
-            "details": len(attributes), "summaries": len(summaries)}
+            "details": len(attributes), "summaries": len(summaries), "totals": len(counts)}
     if not body:
         return NOTHING, info
     header = (f"Memory for the question: {question}\nToday: {now:%Y-%m-%d}. "
