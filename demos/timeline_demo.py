@@ -1,5 +1,5 @@
 """Offline demo (no LLM): build the example graph, add events by hand, and watch them fade over simulated days.
-Run: python demo_timeline.py   (needs Neo4j only)
+Run: python demos/timeline_demo.py   (needs Neo4j only)
 
 See it in the browser at http://localhost:7474 with:  MATCH (n {graph_id: 'demo_timeline'}) RETURN n
 """
@@ -11,7 +11,7 @@ from memo.clock import SimClock
 from memo.decay import days_between
 from memo.store import MemoryStore
 
-GRAPH_ID = "demo_timeline"  # its own graph, so it never mixes with main.py's
+GRAPH_ID = "demo_timeline"  # its own graph, so it never mixes with full_demo.py's
 START = datetime(2026, 1, 1)
 RESET_FIRST = True  # delete this graph_id's old data before building
 CHECK_DAYS = [0, 3, 5, 7, 10, 12, 14, 21, 28, 30, 45, 47, 60, 90, 365]  # days to print the retention table

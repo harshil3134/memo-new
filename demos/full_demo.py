@@ -1,5 +1,5 @@
 """Full demo (Phase 7): a free-text conversation over four simulated months, read by the LLM.
-Run: python main.py   (needs Neo4j and the LLM from config.LLM_PROVIDER; answers are cached in cache/llm/)
+Run: python demos/full_demo.py   (needs Neo4j and the LLM from config.LLM_PROVIDER; answers are cached in cache/llm/)
 
 What it shows:
 - the LLM turning normal sentences into people, relations (with roles), details and events with an importance

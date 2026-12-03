@@ -1,4 +1,4 @@
-"""Check that Neo4j and the LLM (config.LLM_PROVIDER) are reachable. Run: python check_setup.py"""
+"""Check that Neo4j and the LLM (config.LLM_PROVIDER) are reachable. Run: python scripts/check_setup.py"""
 
 import requests
 from neo4j import GraphDatabase

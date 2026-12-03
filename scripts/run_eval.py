@@ -1,4 +1,4 @@
-"""Run our test set (evals/golden/) as a Langfuse experiment (Phase 11). Run: python run_eval.py
+"""Run our test set (evals/golden/) as a Langfuse experiment (Phase 11). Run: python scripts/run_eval.py
 
 Needs Neo4j, the LLM and Langfuse keys in .env. Each run uses its own graphs (eval_<run>_<scenario>), cleared
 first and deleted after, so it can be repeated as often as wanted. Results: printed here, saved in results/eval/,

@@ -1,4 +1,4 @@
-"""Run the Memora benchmark (Phase 8). Run: python run_memora.py   (needs Neo4j and the LLM)
+"""Run the Memora benchmark (Phase 8). Run: python scripts/run_memora.py   (needs Neo4j and the LLM)
 
 Settings are in memo/config.py: MEMORA_PERIOD, MEMORA_PERSONAS, MEMORA_MAX_SESSIONS (a small number = cheap
 smoke test), MEMORA_QUESTION_LIMIT and MEMORA_FORGETTING_MODES. Each persona x mode clears and rebuilds its own

@@ -443,6 +443,12 @@ Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 
     one day of the Groq free tier. A full weekly run (10 personas x 2 modes) needs the paid Dev Tier (estimated a
     few dollars) or several days. Matching Table 3 needs the paper's 3 judges via OpenRouter (paid; user's call).
 
+### Layout (2026-12-03)
+Library in `memo/` (+ `memo/bench/`); runnable scripts in `scripts/` (check_setup, run_eval, run_memora); demos in
+`demos/` (full_demo = the old main.py, timeline_demo = the old demo_timeline.py); `chat_app.py` stays at the root;
+`try_extract.py` removed (the real extraction tests and the test set cover it). `pip install -e .` (pyproject.toml)
+makes `memo` importable from any folder. Older notes below keep the old file names.
+
 ### Phase 13 — Vector search next to the graph (approved 2026-12-03; WRITTEN, measuring)
 Goal: find memories by meaning, not only by shared words ("pup" vs "dog", "my job" vs "work at Acme"), the way
 Supermemory mixes vectors with its graph. The graph, forgetting, totals and document recall stay as they are; vectors

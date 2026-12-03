@@ -12,3 +12,6 @@ results/
 
 # Secrets (API keys). Never commit.
 .env
+
+# pip install -e . metadata
+*.egg-info/

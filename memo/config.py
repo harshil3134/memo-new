@@ -207,7 +207,7 @@ DUPLICATE_OVERLAP = 0.6
 STOPWORDS = {"i", "me", "my", "a", "an", "the", "and", "with", "to", "of", "at", "in", "on", "for", "we", "our",
              "was", "were", "had", "it", "is", "that", "then", "today", "yesterday", "last", "night"}
 
-# --- Benchmarks (Phase 8, memo/bench/, run_memora.py) ---
+# --- Benchmarks (Phase 8, memo/bench/, scripts/run_memora.py) ---
 RESULTS_DIR = PROJECT_ROOT / "results"            # reports are written here (gitignored)
 MEMORA_DIR = PROJECT_ROOT / "third_party" / "Memora"  # copy of the Memora repo (commit a6493188), gitignored
 MEMORA_PERIOD = "weekly"                          # "weekly" (~150 sessions), "monthly" (~600), "quarterly" (~2000)
