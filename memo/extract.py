@@ -46,6 +46,8 @@ def _array(item: dict) -> dict:
 
 STRING = {"type": "string"}
 MESSAGE_FIELDS = {
+    # first, so the model decides it before the lists (last, it was sometimes written instead of ended_attributes)
+    "document": STRING,  # the document this message dictates or changes, else "" (its words are kept verbatim)
     "entities": _array(_obj({"name": STRING, "kind": {"type": "string", "enum": KINDS_FOR_LLM}})),
     "relations": _array(_obj({"subject": STRING, "type": STRING, "role": STRING, "object": STRING})),
     "attributes": _array(_obj({"entity": STRING, "key": STRING, "value": STRING})),
@@ -109,9 +111,13 @@ from what the USER says, never from what the assistant said.
    work schedule"). When they say it is done, finished or no longer needed: ended_attributes me todo (and an
    event if something happened).
    DOCUMENTS: a project proposal, email, meeting, report or plan the user works on is ONE entity (kind thing)
-   named by its title, with attributes for its fields: title, description, purpose, budget, timeline, status,
+   named by its title (an email or other document without a title: by its purpose, in the user's words; never a
+   bare "email", "proposal" or "meeting notes", so two emails never merge), with
+   attributes for its fields: title, subject, description, purpose, budget, timeline, status, call_to_action,
    and list fields that hold several values: objective, deliverable, stakeholder, key_point, attendee,
-   agenda_item, milestone, risk, requirement, action_item. "Update the budget from $800,000 to $850,000"
+   recipient, agenda_item, milestone, risk, requirement, action_item. A list field gets ONE item per value:
+   "The recipients are the design team and Ana" -> recipient "design team" and recipient "Ana" (two attributes,
+   never one value with commas), so a later removal can end just that item. "Update the budget from $800,000 to $850,000"
    -> budget "$850,000" (the new value replaces the old). "Remove the EPA from the stakeholders" ->
    ended_attributes stakeholder "EPA". Use the exact title from KNOWN ENTITIES even when the message only says
    "the proposal" or "the meeting".
@@ -153,6 +159,13 @@ from what the USER says, never from what the assistant said.
    A changed preference is both: "I used to dislike jazz, now I love it" -> ended_attributes: me dislikes "jazz",
    and attributes: me likes "jazz". A single new value (a new budget, a new city) needs no ended entry: the new
    value replaces the old one by itself.
+
+7. document: when the message dictates or changes the content of a document the user is working on (its purpose,
+   recipients, points, budget, agenda, a change or a removal), the document's name, else "". Use the exact name
+   from KNOWN ENTITIES when it is a known document. Every message that gives content gets it, even when it does
+   not repeat the name ("The recipients are the design team and Ana" while writing an email). Such a message
+   ALSO gets its fields as attributes of the document (title, agenda_item, decision, action_item, recipient, ...):
+   the document field never replaces them. Small talk, thanks and questions to the assistant get "".
 
 EXAMPLES
 "My friend Sam lives in Pune and has a cat called Tom."
@@ -210,7 +223,9 @@ dropped -> ended_attributes me todo.
 DOCUMENTS (proposal, email, meeting, report, plan): one thing entity named by its title (exact KNOWN title even if
 the message says "the proposal"); fields as attributes: title, description, purpose, budget, timeline, status, and
 list fields objective, deliverable, stakeholder, key_point, attendee, agenda_item, milestone, risk, requirement,
-action_item. A new value replaces the old; "remove X from stakeholders" -> ended_attributes stakeholder "X".
+action_item, recipient, call_to_action. A new value replaces the old; "remove X from stakeholders" ->
+ended_attributes stakeholder "X". document = the name of the document this message dictates or changes (its
+content, a change, a removal), even when the message does not repeat the name; else "".
 
 new_events: things that HAPPENED: one short past-tense sentence with "I/my" for the user ("Sam helped me move my
 sofa"); participants = names from this message who were there (never "me"). One outing = one event.
@@ -244,6 +259,12 @@ EXAMPLES
   the flights", 2."""
 
 
+# Plain JSON mode (fallback) does not get the schema, so the shape is spelled out.
+LOOSE_HINT = ('\n\nAnswer with one JSON object: {"messages": [{"message_number": 1, "document": "", "entities": [], '
+              '"relations": [], "attributes": [], "new_events": [], "recalled_event_ids": [], "ended_relations": [], '
+              '"ended_attributes": []}]} with the items shaped as described above.')
+
+
 def system_prompt() -> str:
     """The extraction instructions picked by config.EXTRACT_PROMPT ("full" or "compact")."""
     return SYSTEM_PROMPT_COMPACT if config.EXTRACT_PROMPT == "compact" else SYSTEM_PROMPT
@@ -259,6 +280,7 @@ class Extraction:
     recalled_event_ids: list[str] = field(default_factory=list)
     ended_relations: list[dict] = field(default_factory=list)     # {subject, type, object}: no longer true
     ended_attributes: list[dict] = field(default_factory=list)    # {entity, key, value}: no longer true
+    document: str | None = None  # the document this message dictates or changes (its words become a note)
     dropped: list[str] = field(default_factory=list)
 
 
@@ -571,7 +593,28 @@ def clean_output(raw: dict, candidates: dict[str, str], message: str | None = No
             out.dropped.append(f"ended attribute not in the message: {item!r}")
         else:
             out.ended_attributes.append({"entity": entity, "key": make_type(key), "value": value})
+    document = _clean_name(raw.get("document"))
+    if document and make_key(document) != make_key(config.SELF_NAME):
+        out.document = document  # not grounded: an untitled email is named by its purpose, in other words
     return out
+
+
+ASSISTANT_PREFIX = re.compile(r"^\[the assistant had said: .*?\] ", re.DOTALL)
+
+
+def user_words(text: str) -> str:
+    """The user's own words: a replayed message without the "[the assistant had said: ...]" context."""
+    return ASSISTANT_PREFIX.sub("", text, count=1).strip()
+
+
+def match_document(store: MemoryStore, name: str) -> str:
+    """The stored document `name` means: itself if it exists, else the stored thing whose name shares most of its
+    words (the model may say "email on navigation latency" for a known email), else `name` (a new document)."""
+    if store.get_entity(name):
+        return name
+    best = max(((overlap(name, e["name"]), e["name"]) for e in store.entities() if e["kind"] == "thing"),
+               default=(0.0, name))
+    return best[1] if best[0] >= config.DOCUMENT_MATCH_OVERLAP else name
 
 
 # --- the whole thing ---
@@ -643,9 +686,16 @@ def _read_batch(store: MemoryStore, batch: list[tuple[datetime, str]], llm) -> l
         if len(batch) > 1:  # a shorter answer usually fits: do each half on its own
             half = len(batch) // 2
             return _process_batch(store, batch[:half], llm) + _process_batch(store, batch[half:], llm)
-        for r in results:
-            r.error = "the model's answer did not fit the schema, even for this message alone"
-        return results
+        # One message strict mode keeps rejecting: ask once in plain JSON mode; clean_output checks the shape.
+        try:
+            raw = llm.chat_json(system_prompt(), build_user_prompt(batch, known, candidates, used_types,
+                                                                 known_facts(store, known)) + LOOSE_HINT,
+                                SCHEMA, name="extract-memories", metadata={"messages": 1, "loose_json": True},
+                                strict=False)
+        except LLMError:
+            for r in results:
+                r.error = "the model's answer did not fit the schema, even for this message alone"
+            return results
     except LLMError as e:
         for r in results:
             r.error = str(e)
@@ -672,19 +722,52 @@ def _apply_entries(store: MemoryStore, batch, results: list[MessageResult], entr
                    known_keys: set) -> list[MessageResult]:
     """Check and apply the model's entry for each message of `batch`, in order."""
     known_texts = {ev["id"]: ev["text"] for ev in candidates}  # grows with events added in this batch
+    aliases = {}  # generic document name -> its real name, within this batch ("email" -> "<the email's purpose>")
     for i, ((now, text), result) in enumerate(zip(batch, results), start=1):
         context = " \n ".join(t for _, t in batch[:i])  # this message and the earlier ones (for "he"/"she")
         ex = clean_output(entries.get(i, {}), known_texts, message=context, known_keys=known_keys)
         if i not in entries:
             ex.dropped.append(f"the model returned no entry for message {i}")
+        _name_generic_document(ex, aliases)
+        if not ex.document:
+            # The model gave document fields (agenda_item, recipient, ...) but left `document` empty: the entity
+            # those fields belong to is the document, so the user's words are still kept as a note.
+            ex.document = next((a["entity"] for a in ex.attributes + ex.ended_attributes
+                                if a["key"] in config.DOCUMENT_FIELDS
+                                and make_key(a["entity"]) != make_key(config.SELF_NAME)), None)
         result.extraction = ex
-        _apply(store, ex, now, result)
+        _apply(store, ex, now, result, text)
         for event_id, ev in zip(result.new_event_ids, ex.new_events):
             known_texts[event_id] = ev["text"]  # a later message repeating it counts as a mention
     return results
 
 
-def _apply(store: MemoryStore, ex: Extraction, now: datetime, result: MessageResult) -> None:
+def _name_generic_document(ex: Extraction, aliases: dict) -> None:
+    """A document called just "email" / "proposal" gets its title, subject or purpose as its name (from this
+    message, or from an earlier message of the batch), so two different emails never merge into one."""
+    def kind(n):  # "the email" / "my email" / "Email" -> "email"; None if the name is a real one
+        if not n or not str(n).strip():
+            return None
+        k = make_key(n).removeprefix("the ").removeprefix("my ")
+        return k if k in config.GENERIC_DOCUMENT_NAMES else None
+    names = [ex.document] + [a["entity"] for a in ex.attributes + ex.ended_attributes]
+    generic = next((kind(n) for n in names if kind(n)), None)
+    if generic is None:
+        return
+    real = next((a["value"] for a in ex.attributes if kind(a["entity"]) == generic
+                 and a["key"] in ("title", "subject", "purpose")), None) or aliases.get(generic)
+    if not real:
+        return
+    aliases[generic] = real
+    rename = lambda n: real if kind(n) == generic else n
+    ex.document = rename(ex.document)
+    for item in ex.attributes + ex.ended_attributes:
+        item["entity"] = rename(item["entity"])
+    for e in ex.entities:
+        e["name"] = rename(e["name"])
+
+
+def _apply(store: MemoryStore, ex: Extraction, now: datetime, result: MessageResult, text: str = "") -> None:
     # Ended facts first, so "I used to dislike jazz, now I love it" closes the old fact before adding the new one.
     for rel in ex.ended_relations:
         result.ended_results.append((rel, store.end_relation(rel["subject"], rel["type"], rel["object"], now)))
@@ -703,6 +786,12 @@ def _apply(store: MemoryStore, ex: Extraction, now: datetime, result: MessageRes
         status = store.set_attribute(attr["entity"], attr["key"], attr["value"], now,
                                      kind=kinds.get(make_key(attr["entity"]), "thing"))
         result.attribute_results.append((attr, status))
+    if ex.document and user_words(text):
+        # The user's own words, dated, in order: nothing of a dictated document is lost to paraphrasing, and later
+        # changes ("remove X from the recipients") stay after what they change.
+        ex.document = match_document(store, ex.document)
+        note = {"entity": ex.document, "key": "note", "value": f"{now:%Y-%m-%d %H:%M}: {user_words(text)}"}
+        result.attribute_results.append((note, store.set_attribute(ex.document, "note", note["value"], now)))
     for ev in ex.new_events:
         for name in ev["participants"]:
             store.add_entity(name, kinds.get(make_key(name), "thing"))

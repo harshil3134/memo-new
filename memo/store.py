@@ -29,6 +29,7 @@ curve (Phase 3).
 import hashlib
 import itertools
 import math
+import time
 from datetime import datetime
 
 from neo4j import GraphDatabase
@@ -273,8 +274,8 @@ class MemoryStore:
         self._run("""
             MATCH (ent:Entity {graph_id: $graph_id, key: $e})
             CREATE (ent)-[:HAS_ATTR]->(:Attribute {graph_id: $graph_id, key: $k, value: $v, value_key: $vk,
-                                                  valid_from: $now, valid_to: null, current: true})""",
-            e=e, k=k, v=v, vk=v.lower(), now=now)
+                                                  valid_from: $now, valid_to: null, current: true, seq: $seq})""",
+            e=e, k=k, v=v, vk=v.lower(), now=now, seq=time.time_ns())  # seq: creation order within one time
         return "replaced" if closed else "added"
 
     def end_attribute(self, name: str, key: str, value: str | None, now: datetime) -> int:
@@ -313,11 +314,11 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def attributes(self, name: str) -> list[dict]:
-        """Current attributes of `name`: {key, value, valid_from}, sorted by key."""
+        """Current attributes of `name`: {key, value, valid_from}, sorted by key, then in the order they were set."""
         rows = self._run("""
             MATCH (:Entity {graph_id: $graph_id, key: $e})-[:HAS_ATTR]->(a:Attribute {current: true})
             RETURN a.key AS key, a.value AS value, a.valid_from AS valid_from
-            ORDER BY a.key, a.valid_from""", e=make_key(name))
+            ORDER BY a.key, a.valid_from, a.seq""", e=make_key(name))
         return [{**dict(r), "valid_from": _native(r["valid_from"])} for r in rows]
 
     def attribute_history(self, name: str, key: str) -> list[dict]:

@@ -456,3 +456,66 @@ def test_real_wrong_key_changes_nothing(store, tmp_path):
                                                                     cache_dir=tmp_path))
     assert r.error and "401" in r.error
     assert store.stats() == before
+
+
+# --- documents: the user's own words are kept as dated notes (Phase 12) ---
+
+def test_user_words_drop_the_assistant_context():
+    from memo.extract import user_words
+    assert user_words("[the assistant had said: Who gets it?] The recipients are the design team.") == \
+        "The recipients are the design team."
+    assert user_words("No context here.") == "No context here."
+
+
+def test_clean_output_reads_the_document_field():
+    ex = clean_output({"document": "Email on onboarding  ", "attributes": []}, {}, message="Send it to Ana.")
+    assert ex.document == "Email on onboarding"
+    assert clean_output({"document": ""}, {}).document is None
+    assert clean_output({"document": "me"}, {}).document is None
+
+
+def test_document_notes_are_kept_in_order_under_one_name(store):
+    from memo.extract import Extraction, MessageResult, _apply
+    def apply(doc, text, when):
+        r = MessageResult(known_names=[], candidate_event_ids=[], extraction=Extraction(document=doc))
+        _apply(store, r.extraction, when, r, text)
+        return r
+    apply("Email on onboarding new hires", "[the assistant had said: Purpose?] It welcomes new hires.", day(0))
+    apply("email onboarding new hires", "[the assistant had said: Recipients?] Send it to Ana and Raj.", day(0))
+    apply("Email on onboarding new hires", "Please remove Raj from the recipients.", day(2))
+    notes = [a["value"] for a in store.attributes("Email on onboarding new hires") if a["key"] == "note"]
+    assert notes == ["2026-01-01 00:00: It welcomes new hires.", "2026-01-01 00:00: Send it to Ana and Raj.",
+                     "2026-01-03 00:00: Please remove Raj from the recipients."]
+    assert store.get_entity("email onboarding new hires") is None  # the second name was matched, not a new one
+
+
+def test_generic_document_name_becomes_its_purpose():
+    from memo.extract import Extraction, _name_generic_document
+    aliases = {}
+    first = Extraction(document="email", attributes=[{"entity": "email", "key": "purpose", "value": "Welcome new hires"}])
+    _name_generic_document(first, aliases)
+    assert first.document == "Welcome new hires" and first.attributes[0]["entity"] == "Welcome new hires"
+    later = Extraction(document="the email", attributes=[])     # a later message in the batch says only "email"
+    _name_generic_document(later, aliases)
+    assert later.document == "Welcome new hires"                  # "the email" = the same email
+    again = Extraction(document="email", attributes=[{"entity": "email", "key": "recipient", "value": "Ana"}])
+    _name_generic_document(again, aliases)
+    assert again.document == "Welcome new hires" and again.attributes[0]["entity"] == "Welcome new hires"
+    empty = Extraction(document=None, attributes=[])                # no document at all: nothing happens
+    _name_generic_document(empty, aliases)
+    assert empty.document is None
+    named = Extraction(document="Quarterly report", attributes=[])
+    _name_generic_document(named, aliases)
+    assert named.document == "Quarterly report"
+
+
+def test_document_fields_without_the_document_field_still_keep_a_note(store):
+    from memo.extract import Extraction, MessageResult, _apply_entries
+    batch = [(day(0), "The agenda covered the budget review."), (day(0), "Hey, how are you?")]
+    results = [MessageResult(known_names=[], candidate_event_ids=[], extraction=Extraction()) for _ in batch]
+    entries = {1: {"document": "", "attributes": [{"entity": "Budget review meeting", "key": "agenda_item",
+                                                   "value": "budget review"}]},
+               2: {"document": ""}}
+    _apply_entries(store, batch, results, entries, [], {"budget review meeting"})
+    notes = [a["value"] for a in store.attributes("Budget review meeting") if a["key"] == "note"]
+    assert notes == ["2026-01-01 00:00: The agenda covered the budget review."]   # small talk is not a note

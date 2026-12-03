@@ -260,6 +260,15 @@ Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 
   Re-answer on free keys: academic 86.7 (only the step goal missed -> goal checks added after), stopped by the free
   org's daily limit (200k). To do: finish the re-answer + real extraction tests when the free quota frees up.
 - Keys: config.GROQ_USE_KEYS; free keys for fixing, Dev Tier keys only for benchmark runs (user).
+- Totals fix committed (e8b8be9).
+- Documents fix (2026-12-02): cause = untitled email; messages like "The recipients are ..." do not name it, so
+  the model returned nothing for them (no drop, just empty), and recipient / call_to_action were not listed fields.
+  Fix: per-message `document` field in the schema; the user's own words (assistant context removed) are stored
+  verbatim as dated `note` attributes on the document, in order (attribute `seq` keeps creation order within one
+  timestamp), so later "remove X" notes follow what they change; match_document maps a reworded name to the
+  stored document; recall.document_matches puts a document in focus when most of its name words are in the
+  question. Fields recipient / call_to_action / subject added. Check: doc-only replay per persona on free keys
+  (scratch doc_check.py), then the real extraction tests.
 
 ---
 
@@ -440,3 +449,11 @@ Replace the hand-set `STABILITY_BY_IMPORTANCE` with a model learned from real ch
 ## Related work
 Generative Agents (arXiv 2304.03442), MemoryBank (arXiv 2305.10250), Zep/Graphiti (arXiv 2501.13956),
 Mem0 (arXiv 2504.19413), A-MEM (arXiv 2502.12110), Memora (arXiv 2604.20006).
+- Documents fix, result (2026-12-03, doc-only replay of the 3 personas on Dev Tier): document questions 0.35 -> 0.69.
+  Added after the first version: document field first in the schema; Groq "does not match the expected schema"
+  counts as bad output (retry, split); one-message loose-JSON fallback; generic names ("email") renamed to the
+  title/purpose; list fields one item per value; the document inferred from document fields when the model leaves
+  `document` empty; recall finds documents by everything stored on them. Remaining gap: when a document is first
+  dictated in a 20-message batch the model sometimes files its details under other entities or returns nothing.
+  Idea (not built): keep the raw conversation and pull the surrounding messages of the session for document questions.
+

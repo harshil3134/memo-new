@@ -4,7 +4,8 @@
     text = about(store, "Kishan", now)                           # everything about one entity
 
 recall():
-1. Focus = the entities the question names (same name matching as extract.py). The user ("me") is added when
+1. Focus = the entities the question names (same name matching as extract.py), plus documents most of whose
+   name words are in the question (document_matches). The user ("me") is added when
    the question says I / me / my, or when it names nobody.
 2. Scope = the focus + their 1-hop neighbours (current links), e.g. Kishan -> his brother Jay, his dog Ruby.
    The user is never a neighbour (every event involves the user, so that would pull in every memory).
@@ -67,10 +68,33 @@ def describe_event(ev: dict, now: datetime) -> str:
 
 # --- what the question is about ---
 
+DOCUMENT_WORDS = {"write", "email", "e-mail", "proposal", "project", "meeting", "notes", "note", "report",
+                  "document", "draft", "post", "about", "titled"}
+
+
+def document_matches(store: MemoryStore, question: str) -> list[dict]:
+    """Documents (entities with attributes) the question is about, best first, at most 2. A document matches when
+    most of its name words are in the question, or when most of the question's words are in what is stored on it
+    (name, fields, the user's notes): "Write an email about: <purpose>" finds the email even under another name."""
+    q = content_words(question) - DOCUMENT_WORDS
+    scored = []
+    for e in store.entities_with_attributes(limit=500):
+        name = content_words(e["name"])
+        stored = name | {w for a in store.attributes(e["name"]) for w in content_words(a["value"])}
+        by_name = len(name & q) / len(name) if len(name) >= 2 else 0.0
+        by_content = len(stored & q) / len(q) if len(q) >= 3 else 0.0
+        score = max(by_name, by_content)
+        if score >= config.RECALL_DOCUMENT_SHARE:
+            scored.append((score, len(stored & q), e))
+    return [e for *_, e in sorted(scored, key=lambda x: (-x[0], -x[1]))[:2]]
+
+
 def focus_entities(store: MemoryStore, question: str) -> list[dict]:
-    """The entities the question names, plus me when it says I/me/my or names nobody."""
+    """The entities the question names (and documents it describes), plus me when it says I/me/my or names
+    nobody."""
     entities = store.entities()
     focus = find_known_entities(question, entities)
+    focus += [d for d in document_matches(store, question) if d["key"] not in {e["key"] for e in focus}]
     if SELF_WORDS.search(question) or not focus:
         focus += [e for e in entities if e["kind"] == "self"]
     return focus

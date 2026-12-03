@@ -42,7 +42,7 @@ class LLMInvalidOutput(LLMError):
 # Groq HTTP 400 messages that mean "the model answered, but the answer was unusable": invalid / unparsable JSON,
 # or cut off at the output limit. Asking again or with less input usually works (LLMInvalidOutput).
 BAD_OUTPUT_MESSAGES = ("validate json", "failed to generate json", "parsing failed", "max completion tokens",
-                       "max_completion_tokens")
+                       "max_completion_tokens", "does not match the expected schema")
 
 
 class CachedLLM:
@@ -67,22 +67,27 @@ class CachedLLM:
         """Settings that change the answer (part of the cache key)."""
         return {"temperature": config.LLM_TEMPERATURE, "seed": config.LLM_SEED}
 
-    def _call(self, system: str, user: str, schema: dict) -> str:
+    def _call(self, system: str, user: str, schema: dict, strict: bool = True) -> str:
         """Ask the model once and return its raw text answer. Also sets self.last_info (usage, reasoning)."""
         raise NotImplementedError
 
-    def _cache_path(self, system: str, user: str, schema: dict) -> Path:
-        key_data = json.dumps({"provider": self.provider, "model": self.model, "system": system, "user": user,
-                               "schema": schema, "options": self._options()}, sort_keys=True, ensure_ascii=False)
+    def _cache_path(self, system: str, user: str, schema: dict, strict: bool = True) -> Path:
+        data = {"provider": self.provider, "model": self.model, "system": system, "user": user,
+                "schema": schema, "options": self._options()}
+        if not strict:
+            data["strict"] = False  # strict answers keep their old cache keys
+        key_data = json.dumps(data, sort_keys=True, ensure_ascii=False)
         return self.cache_dir / f"{hashlib.sha256(key_data.encode()).hexdigest()}.json"
 
     def chat_json(self, system: str, user: str, schema: dict, name: str = "llm-call",
-                  metadata: dict | None = None) -> dict:
-        """Ask for a JSON object shaped like `schema`. `name` and `metadata` label the traced generation."""
+                  metadata: dict | None = None, strict: bool = True) -> dict:
+        """Ask for a JSON object shaped like `schema`. `name` and `metadata` label the traced generation.
+        strict=False: plain JSON mode (the schema is only described in the prompt), a fallback for an answer that
+        strict mode keeps rejecting; the caller must check the answer's shape itself."""
         self.step = name
-        path = self._cache_path(system, user, schema)
+        path = self._cache_path(system, user, schema, strict)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        params = {**self._options(), "response_format": "json_schema (strict)"}
+        params = {**self._options(), "response_format": "json_schema (strict)" if strict else "json_object"}
         with tracing.observe(name, as_type="generation", model=self.model, input=messages,
                              model_parameters={k: v for k, v in params.items() if v is not None},
                              metadata={"provider": self.provider, **(metadata or {})}) as gen:
@@ -99,7 +104,7 @@ class CachedLLM:
 
             self.last_info = {}
             try:
-                content = self._call(system, user, schema)
+                content = self._call(system, user, schema, strict)
             except LLMError as e:
                 gen.update(level="ERROR", status_message=str(e)[:500], metadata={"cache_hit": False})
                 raise
@@ -159,7 +164,7 @@ class GroqLLM(CachedLLM):
     def _options(self) -> dict:
         return {**super()._options(), "reasoning_effort": self.reasoning_effort()}
 
-    def _call(self, system: str, user: str, schema: dict) -> str:
+    def _call(self, system: str, user: str, schema: dict, strict: bool = True) -> str:
         if not self.api_key:
             raise LLMError(f"GROQ_API_KEY is not set. Put  GROQ_API_KEY=gsk_...  in {config.ENV_FILE}")
         body = {
@@ -168,7 +173,8 @@ class GroqLLM(CachedLLM):
             "temperature": config.LLM_TEMPERATURE,
             "seed": config.LLM_SEED,
             "response_format": {"type": "json_schema",
-                                "json_schema": {"name": "answer", "strict": True, "schema": schema}},
+                                "json_schema": {"name": "answer", "strict": True, "schema": schema}}
+            if strict else {"type": "json_object"},
         }
         if self.reasoning_effort() and self.model.startswith("openai/gpt-oss"):
             body["reasoning_effort"] = self.reasoning_effort()
@@ -257,7 +263,7 @@ class OllamaLLM(CachedLLM):
     def _options(self) -> dict:
         return {**super()._options(), "num_ctx": config.OLLAMA_NUM_CTX}
 
-    def _call(self, system: str, user: str, schema: dict) -> str:
+    def _call(self, system: str, user: str, schema: dict, strict: bool = True) -> str:
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -291,18 +297,18 @@ class FallbackLLM:
         self.skip_primary_until = 0.0
 
     def chat_json(self, system: str, user: str, schema: dict, name: str = "llm-call",
-                  metadata: dict | None = None) -> dict:
+                  metadata: dict | None = None, strict: bool = True) -> dict:
         if time.time() >= self.skip_primary_until:
             if self.skip_primary_until and hasattr(self.primary, "key_index"):
                 self.primary.key_index = 0  # back from the backup: the first keys' limits may have reset
                 self.skip_primary_until = 0.0
             try:
-                answer = self.primary.chat_json(system, user, schema, name, metadata)
+                answer = self.primary.chat_json(system, user, schema, name, metadata, strict)
                 self.last_model = self.primary.model
                 return answer
             except LLMRateLimited:
                 self.skip_primary_until = time.time() + config.LLM_FALLBACK_PAUSE
-        answer = self.backup.chat_json(system, user, schema, name, {**(metadata or {}), "fallback": True})
+        answer = self.backup.chat_json(system, user, schema, name, {**(metadata or {}), "fallback": True}, strict)
         self.last_model = self.backup.model
         return answer
 

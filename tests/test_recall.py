@@ -156,3 +156,24 @@ def test_about_unknown(store):
 
 def test_other_graph_recalls_nothing(store, other, graph):
     assert recall(other, "Where does Kishan live?", day(35)) == NOTHING
+
+
+def test_question_describing_a_document_finds_it(store):
+    from memo.recall import document_matches
+    name = "Propose faster checkout to reduce cart abandonment"
+    store.set_attribute(name, "note", "2026-01-01 00:00: The recipients are the payments team.", day(0))
+    store.set_attribute("Kishan", "job", "director", day(0))
+    found = document_matches(store, "Write an email about: Propose a faster checkout to reduce cart abandonment.")
+    assert [e["name"] for e in found] == [name]
+    assert document_matches(store, "What did Kishan say about lunch?") == []
+    text = recall(store, "Write an email about: Propose a faster checkout to reduce cart abandonment.", day(1))
+    assert "The recipients are the payments team." in text
+
+
+def test_badly_named_document_is_found_by_what_is_stored_on_it(store):
+    from memo.recall import document_matches
+    store.set_attribute("Organizing information email", "note",
+                        "2026-01-01 00:00: I'm writing to propose a faster checkout to reduce cart abandonment.", day(0))
+    store.set_attribute("Kishan", "job", "director at Infosys", day(0))
+    found = document_matches(store, "Write an email about: Propose a faster checkout to reduce cart abandonment.")
+    assert [e["name"] for e in found] == ["Organizing information email"]

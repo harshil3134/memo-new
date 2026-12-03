@@ -98,10 +98,26 @@ MULTI_VALUED_ATTRIBUTES = {"hobby", "likes", "dislikes", "allergy", "language", 
                            "todo", "goal",
                            # list fields of documents (project proposals, emails, meeting notes...)
                            "objective", "deliverable", "stakeholder", "key_point", "attendee", "agenda_item",
-                           "milestone", "risk", "requirement", "action_item"}
+                           "milestone", "risk", "requirement", "action_item", "recipient",
+                           # the user's own words dictating or changing a document, kept verbatim with their date
+                           "note"}
 # Documents the user keeps working on (entities with attributes) shown to the LLM even when a message does not
 # repeat their name ("update the budget to $1.2M"), most recently updated first.
 MAX_RECENT_DOCUMENTS = 8
+# Names that say only what kind of document it is; such a document is renamed to its title/subject/purpose.
+GENERIC_DOCUMENT_NAMES = {"email", "my email", "the email", "e-mail", "proposal", "project proposal",
+                          "my proposal", "the proposal", "meeting notes", "my meeting notes", "meeting", "notes",
+                          "report", "document", "post", "social media post", "presentation", "plan"}
+# Attribute keys that only documents have: a message setting one of them works on that document (its words are
+# kept as a note even when the model leaves the `document` field empty).
+DOCUMENT_FIELDS = {"title", "subject", "purpose", "description", "budget", "timeline", "call_to_action",
+                   "objective", "deliverable", "stakeholder", "key_point", "attendee", "recipient", "agenda_item",
+                   "milestone", "risk", "requirement", "action_item", "decision", "key_decision"}
+# A document name the model gives is matched to a stored one when their content words overlap this much (Jaccard).
+DOCUMENT_MATCH_OVERLAP = 0.5
+# Recall: a question that shares this share of a stored document's name words gets that document in focus
+# ("Write an email about: <purpose>" finds the email named by its purpose, even in slightly other words).
+RECALL_DOCUMENT_SHARE = 0.6
 MAX_KNOWN_FACTS = 60  # current facts shown to the LLM so it can end or update the exact stored fact (Phase 8)
 
 # --- Summaries of faded events (Phase 5, memo/consolidate.py) ---
@@ -135,7 +151,7 @@ LLM_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "llm"
 # order: when one key hits its daily limit or is rejected, the client switches to the next one.
 # Which .env keys to use (names, in order). None = every GROQ* key. The paid Dev Tier keys (GROQ_API_KEY, groq_2)
 # are for benchmark runs; fixing and testing uses the free keys (user, 2026-12-02).
-GROQ_FREE_KEYS = ["GROQ_API_KEY_3", "GROQ_API_KEY_4"]
+GROQ_FREE_KEYS = ["GROQ_API_KEY_3", "GROQ_API_KEY_4", "GROQ_API_KEY_5", "GROQ_API_KEY_6"]
 GROQ_DEV_TIER_KEYS = ["GROQ_API_KEY", "groq_2"]
 GROQ_USE_KEYS = GROQ_FREE_KEYS
 GROQ_API_KEYS = [v for k, v in _env.items() if k.upper().startswith("GROQ") and v
