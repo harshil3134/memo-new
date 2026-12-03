@@ -497,6 +497,26 @@ system). Short chats: keywords already find everything, so no gain expected ther
 s4_q2 holiday (always 0) and s3_q2 step goal (50 before the tally change, now 0: "reached on 0 days", expected 1 day
 of a 10,000 goal) -> check tally goal reading. Real test of vectors = Memora (long chats).
 
+**Memora, 3 new personas (2026-12-03, Dev keys, weekly, forgetting on, everything on: totals, documents, A+B,
+vectors): FAMA 82.2** (business_executive 80.3, content_writer 85.9, financial_analyst 80.3; was 57.3 on the 3
+earlier personas). By task: Reasoning (totals) 100 / 100 / 100, Remembering 83.3 / 77.3 / 90.2, Recommending
+57.7 / 80.3 / 50.7. 446 calls, 1.9M tokens. Weakest: recommendations (movie 0 twice, travel 13 and 47) and
+"todo list this week" (50-91). Next: look at the recommendation misses (preferences not stored / not recalled).
+
+**Final, all 6 personas on the current system (2026-12-03, Dev keys): FAMA 83.0.**
+
+| Persona | FAMA | Remembering | Reasoning | Recommending |
+|---|---|---|---|---|
+| academic_researcher | 79.9 (was 66.6) | 83.7 | 100 | 56.0 |
+| software_engineer | 86.6 (was 56.4) | 84.3 | 100 | 75.5 |
+| startup_founder | 85.0 (was 48.8) | 91.6 | 100 | 63.3 |
+| business_executive | 80.3 | 83.3 | 100 | 57.7 |
+| content_writer | 85.9 | 77.3 | 100 | 80.3 |
+| financial_analyst | 80.3 | 90.2 | 100 | 50.7 |
+| **6 personas, 90 questions** | **83.0** | 85.1 | 100 | 63.9 |
+
+~4.0M tokens over both runs (929 calls). Remaining weakness: Recommending (movie / travel suggestions).
+
 Cost: no API money for embeddings. Risk: more recall text = more answer tokens, and changed recall text means
 benchmark answer/judge calls are not cached (costs money on Dev reruns). `RECALL_VECTOR_MIN` keeps weak matches out.
 

@@ -4,7 +4,7 @@ A memory for a conversational assistant that works a bit like a human brain: a *
 where memories **fade over time**, come back stronger when you **talk about them again**, very important ones
 **never fade**, and faded ones leave a short **summary** behind.
 
-Status: **Phases 0-11 built.** Build plan, decisions and results: [PLAN.md](PLAN.md).
+Status: **Phases 0-13 built. Memora, 6 personas: FAMA 83.0.** Build plan, decisions and results: [PLAN.md](PLAN.md).
 
 ## The idea
 
@@ -61,7 +61,9 @@ How long each importance level lasts (`python -m memo.decay`, numbers in `memo/c
 ## How a message is read
 
 `process_messages(store, [(time, text), ...], llm)` sends messages to the LLM in **batches** (10 per call by
-default), so the long instructions are paid once per batch. The LLM (Groq `openai/gpt-oss-120b` with a strict
+default), so the long instructions are paid once per batch. Batches are made of **whole conversations** (a gap of
+more than 30 minutes starts a new one, marked in the prompt), so a document dictated over several messages is read
+together. Every raw user message is also kept word for word. The LLM (Groq `openai/gpt-oss-120b` with a strict
 JSON schema; Ollama works too) returns, per message: entities, relations with roles, attributes, new events with
 an importance, and which known events the message talks about again (those are revived).
 
@@ -77,6 +79,10 @@ counts as a mention, importance is clamped to 1-10, and everything thrown away i
 `recall(store, question, now)` returns plain text for an LLM to answer from: the facts about the people the
 question names (with roles, since-dates and past values), their details, their summaries, and their live memories
 ranked by `retention x importance/10 x relevance`, each labelled clear / fading / faint / permanent.
+Relevance combines the graph (named people and their neighbours), shared words and **meaning**: a small local
+embedding model (`memo/embed.py`, fastembed bge-small, free) lets "my pup" find "walked Bruno the dog", and lets
+close events and facts outside the named people join. Money, step and goal questions get **exact totals**
+computed in code (`memo/tally.py`); requests to write a document get the **original conversations** about it.
 Recall never revives a memory. `about(store, name, now)` shows everything about one entity.
 
 ## Benchmark: Memora
@@ -87,6 +93,21 @@ day at the real dates, answers its questions from `recall()`, judges them with M
 with forgetting on and off. Put the Memora repo in `third_party/Memora` first. Scores use one judge and our answer
 model, so compare on vs off rather than with the paper's Table 3. One weekly persona needs more tokens than the
 Groq free tier gives per day; a stopped run continues from the cache when started again.
+
+Results (2026-12-03, weekly, forgetting on, gpt-oss-120b answers + judge, 15 questions per persona):
+
+| Persona | FAMA | Remembering | Reasoning | Recommending |
+|---|---|---|---|---|
+| academic_researcher | 79.9 | 83.7 | 100 | 56.0 |
+| software_engineer | 86.6 | 84.3 | 100 | 75.5 |
+| startup_founder | 85.0 | 91.6 | 100 | 63.3 |
+| business_executive | 80.3 | 83.3 | 100 | 57.7 |
+| content_writer | 85.9 | 77.3 | 100 | 80.3 |
+| financial_analyst | 80.3 | 90.2 | 100 | 50.7 |
+| **6 personas, 90 questions** | **83.0** | **85.1** | **100** | **63.9** |
+
+The first three scored 57.3 on 2026-12-02, before exact totals, document notes, whole-conversation batches and
+vector search. Weakest area left: recommendations (movie and travel suggestions).
 
 ## Tracing (Langfuse)
 
@@ -117,6 +138,8 @@ prompt. Scores per question (recall_hit, fama, presence / forgetting accuracy; j
 
 Baseline (2026-12-02, run baseline-3): FAMA 89.3, recall_hit 0.92, 54k system tokens + 12k judge tokens.
 Runs vary by about one question (the LLM sometimes splits a batch differently), so treat +-7 FAMA as noise.
+Vector search on vs off (2026-12-03): FAMA 85.7 both, same tokens: the chats are short, so words already find
+everything. Two known misses: the holiday suggestion and the step-goal day count.
 
 ## Setup
 
