@@ -8,6 +8,8 @@ curve (Phase 3).
     (:Summary {graph_id, about, text, updated, event_count})-[:ABOUT]->(:Entity)   one per entity (Phase 5)
     (:Event {graph_id, id, text, created, faded, faded_at,
              importance, stability, last_recalled, recall_count})-[:INVOLVES]->(:Entity)
+    Event, Attribute and Summary also carry `embedding` (Phase 13, config.VECTOR_SEARCH): a normalised vector of
+    their text (an attribute as "<entity> <key>: <value>"), searched with similar_events / similar_attributes.
 
 - key = the name, lower-cased with spaces tidied. Matching uses key, so "Kishan" and "kishan" are one node.
 - One edge label REL, with the relation in the `type` property, because Cypher can't take a relationship
@@ -34,7 +36,7 @@ from datetime import datetime
 
 from neo4j import GraphDatabase
 
-from memo import config
+from memo import config, embed
 from memo.decay import Strength
 
 
@@ -57,6 +59,16 @@ def make_type(rel_type: str) -> str:
 def _native(value):
     """Neo4j returns its own DateTime type; turn it back into a Python datetime."""
     return value.to_native() if hasattr(value, "to_native") else value
+
+
+def _vector(text: str) -> list[float] | None:
+    """The embedding stored with a new node, or None when vector search is off (Phase 13)."""
+    return embed.passage(text) if config.VECTOR_SEARCH else None
+
+
+def attribute_text(name: str, key: str, value: str) -> str:
+    """What an attribute's embedding is made from: 'Kishan birthday: 12 March'."""
+    return f"{name} {key.replace('_', ' ')}: {value}"
 
 
 def strength_to_props(s: Strength) -> dict:
@@ -254,7 +266,8 @@ class MemoryStore:
         v = " ".join(str(value).split())
         if not v:
             raise ValueError("attribute value is empty")
-        e = self.add_entity(name, kind)["key"]
+        entity = self.add_entity(name, kind)
+        e = entity["key"]
 
         same = self._run("""
             MATCH (:Entity {graph_id: $graph_id, key: $e})-[:HAS_ATTR]->
@@ -274,8 +287,10 @@ class MemoryStore:
         self._run("""
             MATCH (ent:Entity {graph_id: $graph_id, key: $e})
             CREATE (ent)-[:HAS_ATTR]->(:Attribute {graph_id: $graph_id, key: $k, value: $v, value_key: $vk,
-                                                  valid_from: $now, valid_to: null, current: true, seq: $seq})""",
-            e=e, k=k, v=v, vk=v.lower(), now=now, seq=time.time_ns())  # seq: creation order within one time
+                                                  valid_from: $now, valid_to: null, current: true, seq: $seq,
+                                                  embedding: $vec})""",
+            e=e, k=k, v=v, vk=v.lower(), now=now, seq=time.time_ns(),  # seq: creation order within one time
+            vec=_vector(attribute_text(entity["name"], k, v)))
         return "replaced" if closed else "added"
 
     def end_attribute(self, name: str, key: str, value: str | None, now: datetime) -> int:
@@ -350,12 +365,13 @@ class MemoryStore:
 
         event_id = self._new_event_id(text, now)
         self._run("""
-            CREATE (ev:Event {graph_id: $graph_id, id: $id, text: $text, created: $now, faded: false})
+            CREATE (ev:Event {graph_id: $graph_id, id: $id, text: $text, created: $now, faded: false,
+                              embedding: $vec})
             SET ev += $strength
             WITH ev
             MATCH (e:Entity {graph_id: $graph_id}) WHERE e.key IN $keys
             CREATE (ev)-[:INVOLVES]->(e)""",
-            id=event_id, text=text, now=now, strength=strength_to_props(strength), keys=keys)
+            id=event_id, text=text, now=now, strength=strength_to_props(strength), keys=keys, vec=_vector(text))
         return event_id
 
     def _new_event_id(self, text: str, now: datetime) -> str:
@@ -442,8 +458,8 @@ class MemoryStore:
             MATCH (e:Entity {graph_id: $graph_id, key: $key})
             MERGE (s:Summary {graph_id: $graph_id, about: $key})
             MERGE (s)-[:ABOUT]->(e)
-            SET s.text = $text, s.updated = $now, s.event_count = $count""",
-            key=make_key(name), text=text, now=now, count=event_count)
+            SET s.text = $text, s.updated = $now, s.event_count = $count, s.embedding = $vec""",
+            key=make_key(name), text=text, now=now, count=event_count, vec=_vector(text))
 
     def get_summary(self, name: str) -> dict | None:
         """The summary about `name`: {text, updated, event_count}, or None."""
@@ -459,6 +475,62 @@ class MemoryStore:
             RETURN e.name AS name, s.text AS text, s.updated AS updated, s.event_count AS event_count
             ORDER BY e.key""")
         return [{**dict(r), "updated": _native(r["updated"])} for r in rows]
+
+    # --- the raw conversation (Phase 12): every user message as it was written ---
+
+    def add_message(self, text: str, when: datetime) -> None:
+        """Keep one user message word for word (with the assistant context it was read with). No LLM involved.
+        Used to give document questions the original conversation, so a fact the extraction misfiled is not lost."""
+        text = " ".join(str(text).split())
+        if text:
+            self._run("""CREATE (:Message {graph_id: $graph_id, text: $text, time: $when, seq: $seq})""",
+                      text=text, when=when, seq=time.time_ns())
+
+    def messages(self) -> list[dict]:
+        """Every kept message, oldest first: {text, time}."""
+        rows = self._run("""
+            MATCH (m:Message {graph_id: $graph_id})
+            RETURN m.text AS text, m.time AS time ORDER BY m.time, m.seq""")
+        return [{"text": r["text"], "time": _native(r["time"])} for r in rows]
+
+    # --- vector search (Phase 13) ---
+
+    def similar_events(self, vector: list[float]) -> dict[str, float]:
+        """Cosine similarity of every live event of this graph to `vector`: {event id: cosine}, best first.
+        Computed in Neo4j (vector.similarity.cosine gives (1 + cos) / 2, turned back into cos here)."""
+        rows = self._run("""
+            MATCH (ev:Event {graph_id: $graph_id, faded: false}) WHERE ev.embedding IS NOT NULL
+            RETURN ev.id AS id, 2 * vector.similarity.cosine(ev.embedding, $v) - 1 AS sim
+            ORDER BY sim DESC, ev.id""", v=vector)
+        return {r["id"]: r["sim"] for r in rows}
+
+    def similar_attributes(self, vector: list[float]) -> list[dict]:
+        """Every current attribute with its similarity to `vector`, best first: {name, key, value, similarity}."""
+        rows = self._run("""
+            MATCH (e:Entity {graph_id: $graph_id})-[:HAS_ATTR]->(a:Attribute {current: true})
+            WHERE a.embedding IS NOT NULL
+            RETURN e.name AS name, a.key AS key, a.value AS value,
+                   2 * vector.similarity.cosine(a.embedding, $v) - 1 AS similarity
+            ORDER BY similarity DESC, e.key, a.key""", v=vector)
+        return [dict(r) for r in rows]
+
+    def backfill_embeddings(self, batch: int = 256) -> int:
+        """Give every Event, Attribute and Summary of this graph that has no embedding one (e.g. a graph read before
+        Phase 13). No LLM involved. Returns how many nodes got an embedding."""
+        rows = self._run("""
+            MATCH (n {graph_id: $graph_id}) WHERE (n:Event OR n:Summary) AND n.embedding IS NULL
+            RETURN elementId(n) AS id, n.text AS text
+            UNION ALL
+            MATCH (e:Entity {graph_id: $graph_id})-[:HAS_ATTR]->(n:Attribute) WHERE n.embedding IS NULL
+            RETURN elementId(n) AS id, e.name + ' ' + replace(n.key, '_', ' ') + ': ' + n.value AS text""")
+        for i in range(0, len(rows), batch):
+            part = rows[i:i + batch]
+            vectors = embed.passages([r["text"] for r in part])
+            self._run("""
+                UNWIND $items AS item
+                MATCH (n) WHERE elementId(n) = item.id
+                SET n.embedding = item.vec""", items=[{"id": r["id"], "vec": v} for r, v in zip(part, vectors)])
+        return len(rows)
 
     def delete_events(self, event_ids: list[str]) -> int:
         """Delete these events and their INVOLVES edges. Returns how many were deleted."""

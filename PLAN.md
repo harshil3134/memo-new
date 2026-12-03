@@ -269,6 +269,12 @@ Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 
   stored document; recall.document_matches puts a document in focus when most of its name words are in the
   question. Fields recipient / call_to_action / subject added. Check: doc-only replay per persona on free keys
   (scratch doc_check.py), then the real extraction tests.
+- Conversations A+B (2026-12-03, `memo/conversation.py`): when a document is dictated inside a long batch the
+  model misfiled its details. B: batches are whole conversations (30-minute gap, `SESSION_GAP_MINUTES`) with a
+  "--- new conversation ---" marker in the prompt. A: every raw message is kept (`Message` node, `KEEP_RAW_MESSAGES`);
+  a "write/draft ... email/notes/proposal" question gets the original conversations about that document.
+  Doc-only check on free keys (11 Write questions, 3 personas): **69 -> 92** (software_engineer 100, academic_researcher
+  87.9, startup_founder 90.2; the lost Pilot meeting 11 -> 86). 436k tokens, 1 message still failed the schema.
 
 ---
 
@@ -436,6 +442,57 @@ Experiments with run_eval.py (SETTINGS override config for one run). Baseline-3 
   - **Cost:** one weekly persona = 1,220 user turns (~120 read calls) + ~15 answers + ~100 judge calls: more than
     one day of the Groq free tier. A full weekly run (10 personas x 2 modes) needs the paid Dev Tier (estimated a
     few dollars) or several days. Matching Table 3 needs the paper's 3 judges via OpenRouter (paid; user's call).
+
+### Phase 13 — Vector search next to the graph (approved 2026-12-03; WRITTEN, measuring)
+Goal: find memories by meaning, not only by shared words ("pup" vs "dog", "my job" vs "work at Acme"), the way
+Supermemory mixes vectors with its graph. The graph, forgetting, totals and document recall stay as they are; vectors
+only add candidates and a relevance signal. Start after the A+B document check is reported.
+
+1. **Embedding model (local, free):** `fastembed` with `BAAI/bge-small-en-v1.5` (384 numbers per text, ONNX, no
+   torch, ~70 MB, runs on the Mac CPU in milliseconds). Groq has no embeddings API. New `memo/embed.py`:
+   `embed(texts) -> list[list[float]]`, model loaded once.
+2. **Storage:** an `embedding` property on Event, Attribute (incl. notes), Message and Summary nodes, written when
+   the node is created (`add_event`, `set_attribute`, `add_message`, `set_summary`; batched per process_messages
+   call). Search = numpy cosine over the graph's nodes in Python, so the `graph_id` filter stays exact (graphs are a
+   few thousand nodes). Neo4j's vector index only if this gets slow.
+3. **Recall (`memo/recall.py`):**
+   - events: score relevance += `RECALL_VECTOR_WEIGHT * similarity`; also add the top `RECALL_VECTOR_K` live
+     events by similarity even if they are outside the focus/neighbour scope (the main gain: questions that name no
+     entity). Ranking still multiplies by retention x importance, so forgetting still decides.
+   - facts: attributes of non-focus entities whose similarity >= `RECALL_VECTOR_MIN` join "Details".
+   - documents: `document_matches` also accepts a document whose stored text is similar to the question.
+   - raw messages: unchanged for now (only document requests get them); vector-matched messages are a later option.
+4. **Settings (`memo/config.py`):** `VECTOR_SEARCH = True/False`, `EMBED_MODEL`, `RECALL_VECTOR_K`,
+   `RECALL_VECTOR_WEIGHT`, `RECALL_VECTOR_MIN`. Off = exactly today's recall.
+5. **Old graphs:** `store.backfill_embeddings()` embeds nodes that have none (chat graph, benchmark graphs), so
+   nothing must be re-read by the LLM.
+6. **Tests (`tests/test_embed.py`, `tests/test_recall.py`; real embedding model, no LLM):** synonym question finds
+   the event ("my pup" -> "walked Bruno the dog"); graph_id isolation; off switch gives the old text; faded events
+   are not brought back; backfill.
+7. **Measure (on/off):** golden test set on free keys (FAMA + recall tokens); doc check; then 3 new Memora personas
+   on Dev Tier only with the user's OK. Keep it on only if the score goes up without a big token increase.
+
+**As built (2026-12-03):** `memo/embed.py` (fastembed `bge-small-en-v1.5`, model files in cache/fastembed, bge's
+query instruction added by hand because fastembed's query_embed does not); `embedding` on Event / Attribute /
+Summary written on create; `store.similar_events` / `similar_attributes` compute cosine in Neo4j
+(`vector.similarity.cosine`, exact graph_id filter); `store.backfill_embeddings()`. Changes from the plan:
+- Raw cosine is not comparable across questions (bge-small: related 0.51-0.79, unrelated 0.32-0.71; a shared name
+  lifts any pair), so a fixed threshold did not work. Recall uses **closeness** per question: 0 at the median
+  similarity over all live events (or below `RECALL_VECTOR_MIN` 0.5), 1 for the best. relevance +=
+  `RECALL_VECTOR_WEIGHT` (2.0) x closeness; events outside the scope join from closeness `RECALL_VECTOR_JOIN` 0.5
+  (max `RECALL_VECTOR_K` 20, relevance starts at 0 for them); facts of other entities join "Related details" from
+  closeness `RECALL_VECTOR_FACT_JOIN` 0.7 (max `RECALL_VECTOR_FACTS` 8).
+- Focus names (not "me") are removed from the question before embedding: the graph already handles them, and
+  "Kishan's brother ... college" otherwise looked closest to every Kishan event.
+- Messages are not embedded yet; document_matches unchanged (similar facts cover badly named documents).
+Tests: `tests/test_embed.py` (10, real model + Neo4j). 205 non-LLM tests pass.
+Test set on/off (2026-12-03, finished on Dev keys): FAMA 85.7 both, same answers, tokens the same (51.1k vs 52.3k
+system). Short chats: keywords already find everything, so no gain expected there. The two misses are old ones:
+s4_q2 holiday (always 0) and s3_q2 step goal (50 before the tally change, now 0: "reached on 0 days", expected 1 day
+of a 10,000 goal) -> check tally goal reading. Real test of vectors = Memora (long chats).
+
+Cost: no API money for embeddings. Risk: more recall text = more answer tokens, and changed recall text means
+benchmark answer/judge calls are not cached (costs money on Dev reruns). `RECALL_VECTOR_MIN` keeps weak matches out.
 
 ---
 

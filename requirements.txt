@@ -3,3 +3,4 @@ requests>=2.31
 pytest>=8
 streamlit>=1.40
 langfuse==5.3.0
+fastembed>=0.9

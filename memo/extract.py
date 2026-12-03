@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from memo import config, tracing
+from memo.conversation import new_session_starts, pack_sessions, split_sessions
 from memo.llm import LLMError, LLMInvalidOutput
 from memo.store import MemoryStore, make_key, make_type
 
@@ -71,6 +72,9 @@ In each entry only use what THAT message says; earlier messages in the list may 
 in the list talks about it again, do not add it again. Do not guess. Empty lists are fine.
 A message may start with [the assistant had said: ...]. That is only context for the user's reply: take facts
 from what the USER says, never from what the assistant said.
+A line "--- new conversation ---" starts a new sitting. Within one conversation the user usually stays on one
+topic: while they dictate or change a document, each message about it belongs to that document (document field
+and its attributes), even when the message does not repeat the document's name.
 
 1. entities: the people, places, pets, organisations and things this message names.
    kind is one of: {", ".join(KINDS_FOR_LLM)} (companies, schools, cars, objects = thing).
@@ -365,7 +369,9 @@ def build_user_prompt(messages, known: list[dict], candidates: list[dict], used_
     else:
         events = "none"
     types = ", ".join(used_types) or "none"
-    lines = "\n".join(f"[{i}]{f' ({when:%Y-%m-%d})' if when else ''} {text}"
+    starts = new_session_starts([when for when, _ in messages])
+    lines = "\n".join(("--- new conversation ---\n" if i - 1 in starts else "")
+                      + f"[{i}]{f' ({when:%Y-%m-%d})' if when else ''} {text}"
                       for i, (when, text) in enumerate(messages, start=1))
     fact_lines = "\n".join(facts) or "none"
     return (f"KNOWN ENTITIES: {names}\n\nKNOWN FACTS:\n{fact_lines}\n\nKNOWN EVENTS:\n{events}\n\n"
@@ -626,15 +632,19 @@ def process_message(store: MemoryStore, text: str, now: datetime, llm) -> Messag
 
 def process_messages(store: MemoryStore, messages: list[tuple[datetime, str]], llm,
                      batch_size: int | None = None) -> list[MessageResult]:
-    """Read messages [(time, text), ...] in time order, config.BATCH_SIZE per LLM call. One result per message.
+    """Read messages [(time, text), ...] in time order, at most config.BATCH_SIZE per LLM call, made of whole
+    conversations (memo/conversation.py). One result per message. Every message is also kept word for word.
 
     Each batch sees what the earlier batches added to the store. If the model's answer for a batch does not fit
     the schema (even after asking twice), the batch is split in half and each half is sent on its own.
     """
     size = batch_size or config.BATCH_SIZE
+    if config.KEEP_RAW_MESSAGES:
+        for when, text in messages:
+            store.add_message(text, when)
     results = []
-    for start in range(0, len(messages), size):
-        results += _process_batch(store, messages[start:start + size], llm)
+    for batch in pack_sessions(split_sessions(messages), size):  # whole conversations, never two halves mixed
+        results += _process_batch(store, batch, llm)
     return results
 
 

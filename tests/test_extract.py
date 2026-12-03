@@ -129,7 +129,7 @@ def test_roles_are_kept_and_tidied():
 def test_prompt_numbers_batch_messages_with_dates():
     prompt = build_user_prompt([(day(0), "My friend Kishan lives in Valasan."), (day(1), "He has a dog.")], [], [])
     assert prompt.endswith("MESSAGES FROM THE USER:\n[1] (2026-01-01) My friend Kishan lives in Valasan.\n"
-                           "[2] (2026-01-02) He has a dog.")
+                           "--- new conversation ---\n[2] (2026-01-02) He has a dog.")  # a day apart: new sitting
 
 
 def test_prompt_lists_relation_types_already_used():

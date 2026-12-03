@@ -133,6 +133,18 @@ RECALL_FADING = 0.3
 RECALL_NEIGHBOUR_WEIGHT = 0.5
 RECALL_WORD_BONUS = 0.5
 
+# --- Vector search (Phase 13, memo/embed.py): find memories by meaning, not only by shared words ---
+VECTOR_SEARCH = True     # False = recall exactly as before (no embeddings written or used)
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"   # local (fastembed, ONNX), 384 numbers per text, free
+EMBED_CACHE_DIR = PROJECT_ROOT / "cache" / "fastembed"  # downloaded model files (gitignored)
+RECALL_VECTOR_MIN = 0.5     # cosine below this is never related (bge-small with its query instruction)
+# Closeness = where a memory sits between the median and the best similarity for this question (0..1, embed.py).
+RECALL_VECTOR_WEIGHT = 2.0  # relevance += WEIGHT x closeness
+RECALL_VECTOR_JOIN = 0.5    # an event outside the focus scope joins when its closeness is at least this
+RECALL_VECTOR_K = 20        # ... at most this many such events
+RECALL_VECTOR_FACT_JOIN = 0.7  # a fact of an entity outside the focus joins "Related details" from this closeness
+RECALL_VECTOR_FACTS = 8     # ... at most this many such facts
+
 # --- LLM (Phase 4, memo/llm.py) ---
 LLM_PROVIDER = "groq"   # "groq" (cloud API) or "ollama" (local, start with: ollama serve)
 LLM_TEMPERATURE = 0     # 0 = (almost) the same answer for the same prompt
@@ -178,6 +190,14 @@ SELF_ALIASES = {"me", "i", "myself", "user", "the user"}  # names the LLM may us
 # Messages per LLM call. The ~2,300 tokens of instructions are paid once per batch, not once per message.
 # Keep a batch well under Groq's free-tier 8,000 tokens per minute (instructions + messages + answer).
 BATCH_SIZE = 10
+# Messages less than this many minutes apart are one conversation (a sitting). Batches are made of whole
+# conversations, and document questions get the original conversations about the document (memo/conversation.py).
+SESSION_GAP_MINUTES = 30
+# Keep every user message word for word (Message nodes; no LLM). Raw messages do not fade: they are only read back
+# for questions that ask for a document (write the email / meeting notes / proposal ...).
+KEEP_RAW_MESSAGES = True
+RECALL_CONVERSATION_SHARE = 0.6   # a message about the document holds this share of the question's title words
+RECALL_CONVERSATION_MAX = 80      # at most this many original messages in one answer prompt
 EXTRACT_PROMPT = "full"  # "full" or "compact" (compact: -26% tokens but 67/75 vs 74/75 on the real extraction tests)
 MAX_CANDIDATE_EVENTS = 20  # how many known events the LLM is shown to spot "this was mentioned again"
 # A "new" event whose words overlap a known event at least this much (Jaccard, 0-1) is treated as a mention
